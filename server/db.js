@@ -28,6 +28,7 @@ function emptyDb() {
     tasks: [],          // your work (typed in yourself or synced from Classroom)
     sections: [],       // extra section names you created yourself
     emails: [],         // the most recent emails we alerted you about
+    inbox: [],          // your unread inbox emails at the last sync (sender, subject, date)
     subscriptions: [],  // one per device that has notifications turned on
     sent: {},           // which alerts have already gone out, so nothing is sent twice
     settings: { ...DEFAULT_SETTINGS },

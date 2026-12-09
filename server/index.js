@@ -65,6 +65,8 @@ app.post('/api/import', express.json({ limit: '5mb' }), async (req, res) => {
         });
       }
       newEmails = await applyEmails([...byId.keys()], (id) => byId.get(id));
+      // What's unread in your inbox right now, for the Emails tab.
+      db.inbox = [...byId.values()].sort((a, b) => new Date(b.date) - new Date(a.date));
     }
     db.sync.lastImport = new Date().toISOString();
     save();
@@ -107,6 +109,7 @@ app.get('/api/state', (req, res) => {
     push: { publicKey: publicKey(), devices: db.subscriptions.length },
     passwordSet: auth.passwordIsSet(),
     importer: { lastImport: db.sync.lastImport || null },
+    inbox: db.inbox,
     holidays: db.holidays,
     colors: db.colors,
     palette: PALETTE,

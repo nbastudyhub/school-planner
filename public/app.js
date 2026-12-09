@@ -8,7 +8,7 @@
 //      bottom) looks up that action in `actions` and runs it.
 
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
-const TABS = ['today', 'timetable', 'terms', 'work', 'settings'];
+const TABS = ['today', 'timetable', 'terms', 'work', 'emails', 'settings'];
 
 let state = null; // everything from the server
 const ui = { day: null, workFilter: 'active', pushSubscribed: false, googleError: null, showSteps: false, scriptFallback: null };
@@ -256,8 +256,21 @@ function viewToday() {
     .filter((t) => t.status !== 'done' && t.due && new Date(t.due) < weekAhead)
     .sort(byDue);
 
-  // --- Latest emails ---
-  const emails = syncing() ? state.emails.slice(0, 5) : [];
+  // --- The next school break (hidden while you're on one: the big card shows it) ---
+  const todayKey = dateKey(now);
+  const nextBreak = holiday ? null : state.holidays.find((h) => h.start > todayKey);
+  let breakCard = '';
+  if (nextBreak) {
+    const until = daysBetween(todayKey, nextBreak.start);
+    breakCard = `
+      <h2>Next break</h2>
+      <div class="list">
+        <button class="row" data-action="go" data-to="#terms">
+          <span class="grow"><span class="title">${esc(nextBreak.name)}</span><span class="meta">${rangeText(nextBreak)}</span></span>
+          <span class="due ${until <= 7 ? 'soon' : ''}">${until === 1 ? 'Tomorrow' : `In ${until} days`}</span>
+        </button>
+      </div>`;
+  }
 
   const dateText = now.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
 
@@ -276,18 +289,47 @@ function viewToday() {
         : '<p class="empty">Nothing due in the next 7 days 🎉</p>'}
     </div>
 
-    ${syncing() ? `
-      <h2>Recent emails</h2>
-      <div class="list">
-        ${emails.length ? emails.map((e) => `
-          <a class="row" href="${esc(e.link)}" target="_blank" rel="noopener">
-            <span class="grow">
-              <span class="title">${esc(senderName(e.from))}</span>
-              <span class="meta">${esc(e.subject)}</span>
-            </span>
-            <span class="time">${ago(e.date)}</span>
-          </a>`).join('') : '<p class="empty">New emails will appear here.</p>'}
-      </div>` : ''}
+    ${breakCard}
+  `;
+}
+
+// =====================================================================
+// Tab: Emails
+// =====================================================================
+
+function emailRow(e) {
+  const inner = `
+    <span class="grow">
+      <span class="title">${esc(senderName(e.from))}</span>
+      <span class="meta">${esc(e.subject)}</span>
+    </span>
+    <span class="time">${ago(e.date)}</span>`;
+  return e.link
+    ? `<a class="row" href="${esc(e.link)}" target="_blank" rel="noopener">${inner}</a>`
+    : `<div class="row">${inner}</div>`;
+}
+
+function viewEmails() {
+  if (!syncing()) {
+    return `
+      ${pageHead('Emails')}
+      <div class="card">
+        <p><strong>Not syncing yet</strong></p>
+        <p class="small-print">Set up the sync script in Settings → Google Classroom &amp; Gmail, and your school emails will show here.</p>
+        <div class="btn-row"><button class="btn primary" data-action="go" data-to="#settings">Open Settings</button></div>
+      </div>`;
+  }
+  const unread = state.inbox;
+  const unreadIds = new Set(unread.map((e) => e.id));
+  const earlier = state.emails.filter((e) => !unreadIds.has(e.id)); // alerted before, read since
+  return `
+    ${pageHead('Emails', `${unread.length} unread · updated ${ago(state.importer.lastImport || state.google.lastGmailCheck)}`,
+      '<a class="btn small" href="https://mail.google.com/" target="_blank" rel="noopener">Open Gmail</a>')}
+    <h2>Unread</h2>
+    <div class="list">${unread.length ? unread.map(emailRow).join('') : '<p class="empty">Inbox zero 🎉 Nothing unread.</p>'}</div>
+    ${earlier.length ? `<h2>Earlier alerts</h2><div class="list">${earlier.slice(0, 15).map(emailRow).join('')}</div>` : ''}
+    <p class="small-print" style="margin:12px 4px 0">Shows who each email is from and its subject. Tap one to open it in Gmail.
+    Updates every 10 minutes.</p>
   `;
 }
 
@@ -1042,7 +1084,7 @@ view.addEventListener('change', async (e) => {
 // Drawing the screen and moving between tabs
 // =====================================================================
 
-const views = { today: viewToday, timetable: viewTimetable, terms: viewTerms, work: viewWork, settings: viewSettings };
+const views = { today: viewToday, timetable: viewTimetable, terms: viewTerms, work: viewWork, emails: viewEmails, settings: viewSettings };
 
 function currentTab() {
   const name = location.hash.slice(1).split('?')[0];
@@ -1053,6 +1095,9 @@ function render() {
   if (!state) return;
   const tab = currentTab();
   view.innerHTML = views[tab]();
+  const count = document.getElementById('email-count');
+  count.hidden = !state.inbox.length;
+  count.textContent = state.inbox.length > 9 ? '9+' : state.inbox.length;
   document.querySelectorAll('.tabs a').forEach((a) => {
     a.classList.toggle('active', a.dataset.tab === tab);
     if (a.dataset.tab === tab) a.setAttribute('aria-current', 'page');
