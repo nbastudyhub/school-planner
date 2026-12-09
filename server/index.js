@@ -1,0 +1,267 @@
+// The web server. It serves the app (the files in /public) and a small JSON API
+// that the app uses to read and change your data.
+//
+// Start it with:  npm start   (or  npm run dev  to restart on every code change)
+
+import crypto from 'node:crypto';
+import path from 'node:path';
+import express from 'express';
+import { db, save, newId } from './db.js';
+import * as auth from './auth.js';
+import * as google from './google.js';
+import { initPush, publicKey, addSubscription, notifyAll } from './push.js';
+import { startScheduler, checkEmail, syncClassroom } from './scheduler.js';
+
+const PORT = Number(process.env.PORT) || 3000;
+const PUBLIC = path.resolve('public');
+
+const app = express();
+app.set('trust proxy', 1); // hosting services put a proxy in front; this lets us see https
+app.use(express.json());
+
+// ---------- Pages anyone can load (needed before logging in) ----------
+
+const openFiles = ['/login.html', '/styles.css', '/manifest.json', '/sw.js'];
+app.use((req, res, next) => {
+  if (openFiles.includes(req.path)) return res.sendFile(path.join(PUBLIC, req.path));
+  next();
+});
+app.use('/icons', express.static(path.join(PUBLIC, 'icons')));
+app.post('/login', auth.login);
+app.post('/logout', auth.logout);
+
+// ---------- Everything below needs you to be logged in ----------
+
+app.use(auth.requireLogin);
+app.use(express.static(PUBLIC));
+
+// The app loads everything it needs in one go.
+app.get('/api/state', (req, res) => {
+  res.json({
+    lessons: db.lessons,
+    tasks: db.tasks,
+    sections: db.sections,
+    emails: db.emails,
+    settings: db.settings,
+    google: google.status(),
+    push: { publicKey: publicKey(), devices: db.subscriptions.length },
+    passwordSet: auth.passwordIsSet(),
+  });
+});
+
+// --- Small helpers to check what the app sends us ---
+
+class BadInput extends Error {}
+const text = (v, max = 200) => String(v ?? '').trim().slice(0, max);
+function time(v) {
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(v)) throw new BadInput('Times must look like 09:05');
+  return v;
+}
+function required(v, name) {
+  if (!v) throw new BadInput(`${name} is required`);
+  return v;
+}
+
+// Wraps a route so bad input becomes a clear 400 error instead of a crash.
+const route = (fn) => (req, res) => {
+  try {
+    fn(req, res);
+  } catch (err) {
+    if (err instanceof BadInput) return res.status(400).json({ error: err.message });
+    console.error(err);
+    res.status(500).json({ error: 'Something went wrong' });
+  }
+};
+
+// ---------- Timetable ----------
+
+function lessonFrom(body) {
+  const lesson = {
+    subject: required(text(body.subject, 60), 'Subject'),
+    day: Number(body.day),
+    start: time(body.start),
+    end: time(body.end),
+    room: text(body.room, 40),
+    teacher: text(body.teacher, 60),
+  };
+  if (!(lesson.day >= 1 && lesson.day <= 7)) throw new BadInput('Pick a day');
+  if (lesson.end <= lesson.start) throw new BadInput('The lesson must end after it starts');
+  return lesson;
+}
+
+// You can add the same lesson to several days at once: send `days: [1, 3]`.
+app.post('/api/lessons', route((req, res) => {
+  const days = [...new Set(Array.isArray(req.body.days) ? req.body.days : [req.body.day])];
+  if (!days.length) throw new BadInput('Pick at least one day');
+  const created = days.map((day) => ({ id: newId(), ...lessonFrom({ ...req.body, day }) }));
+  db.lessons.push(...created);
+  save();
+  res.json(created);
+}));
+
+app.put('/api/lessons/:id', route((req, res) => {
+  const lesson = db.lessons.find((l) => l.id === req.params.id);
+  if (!lesson) return res.status(404).json({ error: 'Lesson not found' });
+  Object.assign(lesson, lessonFrom(req.body));
+  save();
+  res.json(lesson);
+}));
+
+app.delete('/api/lessons/:id', route((req, res) => {
+  db.lessons = db.lessons.filter((l) => l.id !== req.params.id);
+  save();
+  res.json({ ok: true });
+}));
+
+// ---------- Work (tasks) ----------
+
+const STATUSES = ['todo', 'doing', 'done'];
+
+function taskFrom(body, existing = {}) {
+  const due = body.due ? new Date(body.due) : null;
+  if (due && isNaN(due)) throw new BadInput('That due date is not valid');
+  const status = body.status ?? existing.status ?? 'todo';
+  if (!STATUSES.includes(status)) throw new BadInput('Unknown status');
+  return {
+    title: required(text(body.title ?? existing.title, 200), 'Title'),
+    section: text(body.section ?? existing.section, 60),
+    due: body.due === undefined ? existing.due ?? null : due?.toISOString() ?? null,
+    notes: text(body.notes ?? existing.notes, 2000),
+    status,
+  };
+}
+
+app.post('/api/tasks', route((req, res) => {
+  const task = { id: newId(), ...taskFrom(req.body), source: 'manual', createdAt: new Date().toISOString() };
+  db.tasks.push(task);
+  save();
+  res.json(task);
+}));
+
+// Send only the fields you want to change, e.g. { "status": "done" }.
+app.put('/api/tasks/:id', route((req, res) => {
+  const task = db.tasks.find((t) => t.id === req.params.id);
+  if (!task) return res.status(404).json({ error: 'Task not found' });
+  Object.assign(task, taskFrom(req.body, task));
+  save();
+  res.json(task);
+}));
+
+app.delete('/api/tasks/:id', route((req, res) => {
+  db.tasks = db.tasks.filter((t) => t.id !== req.params.id);
+  save();
+  res.json({ ok: true });
+}));
+
+// ---------- Sections ----------
+
+app.post('/api/sections', route((req, res) => {
+  const name = required(text(req.body.name, 60), 'Name');
+  if (!db.sections.includes(name)) db.sections.push(name);
+  save();
+  res.json(db.sections);
+}));
+
+app.delete('/api/sections/:name', route((req, res) => {
+  db.sections = db.sections.filter((s) => s !== req.params.name);
+  save();
+  res.json(db.sections);
+}));
+
+// ---------- Settings ----------
+
+app.put('/api/settings', route((req, res) => {
+  const b = req.body;
+  const s = db.settings;
+  if (b.lessonReminderMinutes !== undefined) {
+    const n = Number(b.lessonReminderMinutes);
+    if (!(n >= 0 && n <= 120)) throw new BadInput('Lesson alert must be 0–120 minutes before');
+    s.lessonReminderMinutes = n;
+  }
+  if (b.deadlineHoursBefore !== undefined) {
+    if (!Array.isArray(b.deadlineHoursBefore)) throw new BadInput('deadlineHoursBefore must be a list');
+    s.deadlineHoursBefore = b.deadlineHoursBefore.map(Number).filter((h) => h > 0 && h <= 24 * 14);
+  }
+  if (b.morningTime !== undefined) s.morningTime = time(b.morningTime);
+  if (b.emailFromFilter !== undefined) s.emailFromFilter = text(b.emailFromFilter, 100);
+  for (const key of ['lessonAlertsPaused', 'deadlineMorningOf', 'emailAlerts', 'classroomAlerts']) {
+    if (b[key] !== undefined) s[key] = Boolean(b[key]);
+  }
+  save();
+  res.json(s);
+}));
+
+// ---------- Notifications ----------
+
+app.post('/api/push/subscribe', route((req, res) => {
+  try {
+    addSubscription(req.body);
+  } catch (err) {
+    throw new BadInput(err.message);
+  }
+  res.json({ ok: true, devices: db.subscriptions.length });
+}));
+
+app.post('/api/push/test', async (req, res) => {
+  const delivered = await notifyAll({
+    title: 'Test notification ✅',
+    body: 'Notifications are working.',
+    url: '/#settings',
+    tag: 'test',
+  });
+  res.json({ delivered });
+});
+
+// ---------- Google ----------
+
+app.get('/auth/google', (req, res) => {
+  if (!google.isConfigured()) return res.status(400).send('Google is not set up yet: see README.md, step 4.');
+  // A random value we check when Google sends you back, so nobody else can
+  // trick your browser into connecting *their* Google account.
+  const state = crypto.randomBytes(16).toString('hex');
+  res.cookie('oauth_state', state, { httpOnly: true, sameSite: 'lax', secure: req.secure, maxAge: 10 * 60 * 1000 });
+  res.redirect(google.authUrl(state));
+});
+
+app.get('/auth/google/callback', async (req, res) => {
+  try {
+    if (req.query.error) throw new Error(`Google said: ${req.query.error}`);
+    if (!req.query.state || req.query.state !== auth.readCookie(req, 'oauth_state')) {
+      throw new Error('Sign-in link expired or was not started here. Try again.');
+    }
+    await google.handleCallback(String(req.query.code));
+    res.clearCookie('oauth_state');
+    res.redirect('/#settings');
+    // Fetch Classroom and email straight away rather than waiting for the timer.
+    syncClassroom().catch((e) => console.error('[syncClassroom]', e.message));
+    checkEmail().catch((e) => console.error('[checkEmail]', e.message));
+  } catch (err) {
+    console.error('[google callback]', err.message);
+    res.redirect(`/#settings?googleError=${encodeURIComponent(err.message)}`);
+  }
+});
+
+app.post('/api/google/sync', async (req, res) => {
+  try {
+    await syncClassroom();
+    await checkEmail();
+  } catch {
+    // The error is stored and shown in Settings.
+  }
+  res.json(google.status());
+});
+
+app.post('/api/google/disconnect', (req, res) => {
+  google.disconnect();
+  res.json(google.status());
+});
+
+// ---------- Start ----------
+
+initPush();
+app.listen(PORT, () => {
+  console.log(`School Planner running at http://localhost:${PORT}  (timezone: ${Intl.DateTimeFormat().resolvedOptions().timeZone})`);
+  if (!auth.passwordIsSet()) console.warn('⚠️  APP_PASSWORD is not set: anyone who can reach this server can open it.');
+  if (!google.isConfigured()) console.log('ℹ️  Google is not set up yet (no GOOGLE_CLIENT_ID): Classroom and Gmail are off.');
+  startScheduler();
+});

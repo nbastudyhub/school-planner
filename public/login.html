@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>School Planner · Log in</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="stylesheet" href="/styles.css">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Planner">
+  <link rel="apple-touch-icon" href="/icons/icon-192.png">
+</head>
+<body class="login-page">
+  <form id="login" class="login-card">
+    <img src="/icons/icon-192.png" alt="" width="64" height="64">
+    <h1>School Planner</h1>
+    <label>
+      <span>Password</span>
+      <input type="password" name="password" autocomplete="current-password" required autofocus>
+    </label>
+    <p class="error" id="error" role="alert"></p>
+    <button class="btn primary" type="submit">Log in</button>
+  </form>
+  <script>
+    document.getElementById('login').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const error = document.getElementById('error');
+      error.textContent = '';
+      const res = await fetch('/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: e.target.password.value }),
+      });
+      if (res.ok) location.href = '/#today';
+      else error.textContent = (await res.json()).error || 'Could not log in';
+    });
+  </script>
+</body>
+</html>

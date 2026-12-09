@@ -1,0 +1,895 @@
+// School Planner: the part that runs on your phone.
+//
+// How it fits together:
+//   1. On start it loads everything from the server (/api/state) into `state`.
+//   2. Each tab (Today, Timetable, Work, Settings) is a function that turns
+//      `state` into HTML. Switching tabs or changing data just re-draws.
+//   3. Buttons have a data-action="..." attribute. One click handler (near the
+//      bottom) looks up that action in `actions` and runs it.
+
+const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const TABS = ['today', 'timetable', 'work', 'settings'];
+
+let state = null; // everything from the server
+const ui = { day: null, workFilter: 'active', pushSubscribed: false, googleError: null };
+
+const view = document.getElementById('view');
+const sheet = document.getElementById('sheet');
+const sheetForm = document.getElementById('sheet-form');
+
+// =====================================================================
+// Talking to the server
+// =====================================================================
+
+async function api(method, url, body) {
+  const res = await fetch(url, {
+    method,
+    headers: body ? { 'Content-Type': 'application/json' } : {},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (res.status === 401) {
+    location.href = '/login.html';
+    throw new Error('Please log in');
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Something went wrong (${res.status})`);
+  return data;
+}
+
+async function refresh() {
+  state = await api('GET', '/api/state');
+  render();
+}
+
+// =====================================================================
+// Small helpers
+// =====================================================================
+
+// Makes text safe to put inside HTML (so a task called "<b>" shows as text).
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => (
+  { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+const pad = (n) => String(n).padStart(2, '0');
+const hhmm = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+const minutesOf = (t) => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
+const isoDay = (d) => ((d.getDay() + 6) % 7) + 1; // Monday = 1 ... Sunday = 7
+const startOfDay = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+const dayDiff = (a, b) => Math.round((startOfDay(b) - startOfDay(a)) / 864e5);
+
+function addMinutes(time, mins) {
+  const total = Math.min(minutesOf(time) + mins, 23 * 60 + 59);
+  return `${pad(Math.floor(total / 60))}:${pad(total % 60)}`;
+}
+
+// ISO date -> the "2026-12-09T15:30" format a datetime-local input wants.
+function toLocalInput(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${hhmm(d)}`;
+}
+
+function ago(iso) {
+  if (!iso) return 'never';
+  const mins = Math.round((Date.now() - new Date(iso)) / 60000);
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins} min ago`;
+  if (mins < 24 * 60) return `${Math.round(mins / 60)} h ago`;
+  return new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+}
+
+// Each section (subject) always gets the same colour, picked from its name.
+// All of them are dark enough for white text on top (contrast 4.5:1 or more).
+const PALETTE = ['#2b7a62', '#3b62b5', '#b0456f', '#b4541a', '#7350ad', '#1a7a8c', '#8a6a10', '#5f7a25'];
+function colorFor(name) {
+  if (!name) return 'var(--muted)';
+  let h = 0;
+  for (const c of name) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return PALETTE[h % PALETTE.length];
+}
+
+const lessonsOn = (day) => state.lessons
+  .filter((l) => l.day === day)
+  .sort((a, b) => a.start.localeCompare(b.start));
+
+// Every section name in use: ones you made, task sections and lesson subjects.
+function allSections() {
+  const names = new Set([
+    ...state.sections,
+    ...state.tasks.map((t) => t.section),
+    ...state.lessons.map((l) => l.subject),
+  ].filter(Boolean));
+  return [...names].sort((a, b) => a.localeCompare(b));
+}
+
+// "Today 17:00", "Tomorrow 09:00", "Fri 15:30", "12 Dec", "Overdue"
+function dueLabel(iso) {
+  const due = new Date(iso);
+  const now = new Date();
+  const days = dayDiff(now, due);
+  if (due < now) return { cls: 'late', text: days === 0 ? `Overdue · ${hhmm(due)}` : `Overdue · ${-days}d` };
+  if (days === 0) return { cls: 'soon', text: `Today ${hhmm(due)}` };
+  if (days === 1) return { cls: 'soon', text: `Tomorrow ${hhmm(due)}` };
+  if (days < 7) return { cls: '', text: `${due.toLocaleDateString('en-GB', { weekday: 'short' })} ${hhmm(due)}` };
+  return { cls: '', text: due.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) };
+}
+
+const byDue = (a, b) => (a.due ? new Date(a.due) : Infinity) - (b.due ? new Date(b.due) : Infinity)
+  || a.title.localeCompare(b.title);
+
+// "Ms Smith <smith@school.org>" -> "Ms Smith"
+const senderName = (from) => from.match(/^"?([^"<]+?)"?\s*</)?.[1] || from;
+
+let toastTimer;
+function toast(message) {
+  const el = document.getElementById('toast');
+  el.textContent = message;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2800);
+}
+
+// =====================================================================
+// Pieces of HTML used on more than one screen
+// =====================================================================
+
+function lessonRow(lesson, { past = false } = {}) {
+  const meta = [lesson.room, lesson.teacher].filter(Boolean).join(' · ');
+  return `
+    <button class="row ${past ? 'past' : ''}" data-action="edit-lesson" data-id="${lesson.id}">
+      <span class="bar" style="background:${colorFor(lesson.subject)}"></span>
+      <span class="grow">
+        <span class="title">${esc(lesson.subject)}</span>
+        ${meta ? `<span class="meta">${esc(meta)}</span>` : ''}
+      </span>
+      <span class="time">${lesson.start}<br>${lesson.end}</span>
+    </button>`;
+}
+
+function taskRow(task, { showSection = false } = {}) {
+  const due = task.due ? dueLabel(task.due) : null;
+  const meta = [
+    showSection && task.section ? `<span class="dot" style="background:${colorFor(task.section)}"></span> ${esc(task.section)}` : '',
+    task.status === 'doing' ? 'In progress' : '',
+    task.source === 'classroom' ? '<span class="badge">Classroom</span>' : '',
+  ].filter(Boolean).map((part) => `<span>${part}</span>`).join('<span aria-hidden="true">·</span>');
+  return `
+    <div class="row ${task.status === 'done' ? 'is-done' : ''}">
+      <button class="check ${task.status}" data-action="toggle-task" data-id="${task.id}"
+        aria-label="${task.status === 'done' ? 'Mark as not done' : 'Mark as done'}">
+        <svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+      </button>
+      <button class="row-main" data-action="edit-task" data-id="${task.id}">
+        <span class="grow">
+          <span class="title">${esc(task.title)}</span>
+          ${meta ? `<span class="meta">${meta}</span>` : ''}
+        </span>
+        ${due && task.status !== 'done' ? `<span class="due ${due.cls}">${due.text}</span>` : ''}
+      </button>
+    </div>`;
+}
+
+function pageHead(title, sub, button = '') {
+  return `<header class="page-head"><div><h1>${title}</h1>${sub ? `<p class="sub">${sub}</p>` : ''}</div>${button}</header>`;
+}
+
+// =====================================================================
+// Tab: Today
+// =====================================================================
+
+function viewToday() {
+  const now = new Date();
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+  const today = lessonsOn(isoDay(now));
+  const current = today.find((l) => minutesOf(l.start) <= nowMin && nowMin < minutesOf(l.end));
+  const next = today.find((l) => minutesOf(l.start) > nowMin);
+
+  // --- The big card at the top ---
+  let hero;
+  if (!state.lessons.length) {
+    hero = `
+      <div class="hero">
+        <div class="label">Get started</div>
+        <div class="subject">Add your timetable</div>
+        <div class="detail">Then you'll get an alert before every lesson.</div>
+        <div class="btn-row"><button class="btn" data-action="go" data-to="#timetable">Open timetable</button></div>
+      </div>`;
+  } else if (current) {
+    const done = (nowMin - minutesOf(current.start)) / (minutesOf(current.end) - minutesOf(current.start));
+    hero = `
+      <div class="hero colored" style="background:${colorFor(current.subject)}">
+        <div class="label">Now · until ${current.end}</div>
+        <div class="subject">${esc(current.subject)}</div>
+        <div class="detail">${esc([current.room, current.teacher].filter(Boolean).join(' · ')) || '&nbsp;'}</div>
+        ${next ? `<div class="detail">Next: ${esc(next.subject)} at ${next.start}</div>` : ''}
+        <div class="progress"><div style="width:${Math.round(done * 100)}%"></div></div>
+      </div>`;
+  } else if (next) {
+    const mins = minutesOf(next.start) - nowMin;
+    const when = mins < 60 ? `in ${mins} min` : `at ${next.start}`;
+    hero = `
+      <div class="hero colored" style="background:${colorFor(next.subject)}">
+        <div class="label">Next · ${when}</div>
+        <div class="subject">${esc(next.subject)}</div>
+        <div class="detail">${next.start}–${next.end}${next.room ? ` · ${esc(next.room)}` : ''}</div>
+      </div>`;
+  } else {
+    // Nothing left today: find the next day that has lessons.
+    let nextDay = null;
+    for (let i = 1; i <= 7 && !nextDay; i++) {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + i);
+      const first = lessonsOn(isoDay(d))[0];
+      if (first) nextDay = { lesson: first, label: i === 1 ? 'Tomorrow' : DAYS[isoDay(d) - 1] };
+    }
+    hero = `
+      <div class="hero">
+        <div class="label">${today.length ? 'Lessons finished' : 'No lessons today'}</div>
+        <div class="subject">${nextDay ? esc(nextDay.lesson.subject) : 'Free'}</div>
+        <div class="detail">${nextDay ? `${nextDay.label} at ${nextDay.lesson.start}` : ''}</div>
+      </div>`;
+  }
+
+  // --- Work due in the next week (and anything overdue) ---
+  const weekAhead = now.getTime() + 7 * 864e5;
+  const dueSoon = state.tasks
+    .filter((t) => t.status !== 'done' && t.due && new Date(t.due) < weekAhead)
+    .sort(byDue);
+
+  // --- Latest emails ---
+  const emails = state.google.connected ? state.emails.slice(0, 5) : [];
+
+  const dateText = now.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
+
+  return `
+    ${pageHead(greeting(now), dateText)}
+    ${notificationNudge()}
+    ${hero}
+
+    ${today.length ? `
+      <h2>Today's lessons</h2>
+      <div class="list">${today.map((l) => lessonRow(l, { past: minutesOf(l.end) <= nowMin })).join('')}</div>` : ''}
+
+    <h2>Due this week</h2>
+    <div class="list">
+      ${dueSoon.length ? dueSoon.map((t) => taskRow(t, { showSection: true })).join('')
+        : '<p class="empty">Nothing due in the next 7 days 🎉</p>'}
+    </div>
+
+    ${state.google.connected ? `
+      <h2>Recent emails</h2>
+      <div class="list">
+        ${emails.length ? emails.map((e) => `
+          <a class="row" href="${esc(e.link)}" target="_blank" rel="noopener">
+            <span class="grow">
+              <span class="title">${esc(senderName(e.from))}</span>
+              <span class="meta">${esc(e.subject)}</span>
+            </span>
+            <span class="time">${ago(e.date)}</span>
+          </a>`).join('') : '<p class="empty">New emails will appear here.</p>'}
+      </div>` : ''}
+  `;
+}
+
+function greeting(now) {
+  const h = now.getHours();
+  return h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
+}
+
+// A reminder on Today if notifications aren't on yet.
+function notificationNudge() {
+  const s = pushSupport();
+  if (s === 'on' || s === 'unsupported') return '';
+  return `
+    <button class="notice nudge" data-action="go" data-to="#settings">
+      <p><strong>Turn on notifications</strong></p>
+      <small>${s === 'install' ? 'First add this app to your Home Screen. Tap to see how.' : 'Tap to set up lesson and deadline alerts.'}</small>
+    </button>`;
+}
+
+// =====================================================================
+// Tab: Timetable
+// =====================================================================
+
+function viewTimetable() {
+  if (!ui.day) {
+    const today = isoDay(new Date());
+    ui.day = today > 5 && !lessonsOn(today).length ? 1 : today;
+  }
+  const lessons = lessonsOn(ui.day);
+  const count = state.lessons.length;
+
+  return `
+    ${pageHead('Timetable', `${count} lesson${count === 1 ? '' : 's'} a week`,
+      '<button class="btn small primary" data-action="add-lesson">+ Lesson</button>')}
+    <div class="chips" role="tablist">
+      ${DAYS.map((name, i) => `
+        <button class="chip ${ui.day === i + 1 ? 'on' : ''}" role="tab" aria-selected="${ui.day === i + 1}"
+          data-action="pick-day" data-day="${i + 1}">${name.slice(0, 3)}</button>`).join('')}
+    </div>
+    <h2>${DAYS[ui.day - 1]}</h2>
+    <div class="list">
+      ${lessons.length ? lessons.map((l) => lessonRow(l)).join('')
+        : `<p class="empty">No lessons on ${DAYS[ui.day - 1]}.</p>`}
+    </div>
+    <div class="btn-row"><button class="btn" data-action="add-lesson">Add a lesson on ${DAYS[ui.day - 1]}</button></div>
+  `;
+}
+
+// =====================================================================
+// Tab: Work
+// =====================================================================
+
+function viewWork() {
+  const filters = { active: 'To do', done: 'Done', all: 'All' };
+  const keep = {
+    active: (t) => t.status !== 'done',
+    done: (t) => t.status === 'done',
+    all: () => true,
+  }[ui.workFilter];
+  const tasks = state.tasks.filter(keep);
+  const sort = ui.workFilter === 'done' ? (a, b) => -byDue(a, b) : byDue;
+
+  // One group per section, plus "No section" at the end.
+  const groups = [...allSections(), ''].map((name) => ({
+    name,
+    tasks: tasks.filter((t) => (t.section || '') === name).sort(sort),
+    removable: state.sections.includes(name),
+  }))
+    // Hide empty groups, except sections you made yourself on the "To do" view.
+    .filter((g) => g.tasks.length || (ui.workFilter === 'active' && g.removable));
+
+  const open = state.tasks.filter((t) => t.status !== 'done').length;
+
+  return `
+    ${pageHead('Work', `${open} to do`, '<button class="btn small primary" data-action="add-task">+ Task</button>')}
+    <div class="chips">
+      ${Object.entries(filters).map(([key, label]) => `
+        <button class="chip ${ui.workFilter === key ? 'on' : ''}" data-action="work-filter" data-filter="${key}">${label}</button>`).join('')}
+      <button class="chip" data-action="add-section">+ Section</button>
+    </div>
+    ${groups.length ? groups.map((g) => `
+      <h2 class="group-head">
+        <span class="dot" style="background:${colorFor(g.name)}"></span>
+        <span class="grow">${esc(g.name || 'No section')}</span>
+        <button class="link" data-action="add-task" data-section="${esc(g.name)}" aria-label="Add a task to ${esc(g.name || 'No section')}">+ Add</button>
+      </h2>
+      <div class="list">
+        ${g.tasks.length ? g.tasks.map((t) => taskRow(t)).join('') : `
+          <div class="row"><span class="grow meta">Nothing here yet.</span>
+            <button class="btn small danger" data-action="remove-section" data-name="${esc(g.name)}">Remove section</button></div>`}
+      </div>`).join('') : `
+      <p class="empty">${ui.workFilter === 'done' ? 'Nothing finished yet.' : 'No work here yet. Add a task, or connect Google Classroom in Settings.'}</p>`}
+  `;
+}
+
+// =====================================================================
+// Tab: Settings
+// =====================================================================
+
+function isIOS() {
+  return /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+
+function isInstalled() {
+  return matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+}
+
+// Can this device get notifications, and are they on?
+function pushSupport() {
+  if (isIOS() && !isInstalled()) return 'install'; // iPhone only allows push for Home Screen apps
+  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) return 'unsupported';
+  if (Notification.permission === 'denied') return 'denied';
+  if (Notification.permission === 'granted' && ui.pushSubscribed) return 'on';
+  return 'off';
+}
+
+function notificationsBlock() {
+  const devices = state.push.devices;
+  const deviceText = `${devices} device${devices === 1 ? '' : 's'} getting notifications`;
+  switch (pushSupport()) {
+    case 'install':
+      return `
+        <div class="card">
+          <p><strong>Add this app to your Home Screen first</strong></p>
+          <ol class="steps">
+            <li>Tap the <strong>Share</strong> button in Safari (the square with an arrow).</li>
+            <li>Choose <strong>Add to Home Screen</strong>, then <strong>Add</strong>.</li>
+            <li>Open <strong>Planner</strong> from your Home Screen and come back here.</li>
+          </ol>
+          <p class="small-print">iPhones only allow notifications from apps on the Home Screen (iOS 16.4 or newer).</p>
+        </div>`;
+    case 'unsupported':
+      return '<div class="card"><p>This browser can\'t show notifications.</p></div>';
+    case 'denied':
+      return `
+        <div class="card">
+          <p><strong>Notifications are blocked</strong></p>
+          <p class="small-print">Open the iPhone <strong>Settings</strong> app → <strong>Notifications</strong> → <strong>Planner</strong> and turn on Allow Notifications.</p>
+        </div>`;
+    case 'on':
+      return `
+        <div class="card">
+          <p><strong>✅ Notifications are on</strong> for this device</p>
+          <p class="small-print">${deviceText}</p>
+          <div class="btn-row"><button class="btn" data-action="test-push">Send a test notification</button></div>
+        </div>`;
+    default:
+      return `
+        <div class="card">
+          <p>Get alerts for lessons, deadlines, new Classroom work and emails.</p>
+          <div class="btn-row"><button class="btn primary" data-action="enable-push">Turn on notifications</button></div>
+          ${devices ? `<p class="small-print">${deviceText}</p>` : ''}
+        </div>`;
+  }
+}
+
+function toggle(setting, checked, label, meta = '') {
+  return `
+    <label class="setting">
+      <span class="grow">${label}${meta ? `<br><span class="meta">${meta}</span>` : ''}</span>
+      <input type="checkbox" class="toggle" data-setting="${setting}" ${checked ? 'checked' : ''}>
+    </label>`;
+}
+
+function googleBlock() {
+  const g = state.google;
+  if (!g.configured) {
+    return `
+      <div class="card">
+        <p><strong>Not set up yet</strong></p>
+        <p class="small-print">To link Google Classroom and Gmail, follow step 4 in README.md, then restart the server.</p>
+      </div>`;
+  }
+  const error = ui.googleError || g.lastError;
+  if (!g.connected || g.needsReconnect) {
+    return `
+      ${error ? `<div class="notice warn"><p><strong>Google problem</strong></p><small>${esc(error)}</small></div>` : ''}
+      <div class="card">
+        <p>${g.needsReconnect ? 'Your Google sign-in has expired.' : 'Connect your school Google account to bring in Classroom work and email alerts.'}</p>
+        <div class="btn-row"><a class="btn primary" href="/auth/google">${g.needsReconnect ? 'Reconnect Google' : 'Connect Google'}</a></div>
+        <p class="small-print">The app can only <em>read</em>: your Classroom work, and who your emails are from and their subjects
+        (not the emails themselves). It can't send or change anything.
+        If connecting fails inside the Home Screen app, open this site in Safari, log in and connect there instead. You only do it once.</p>
+      </div>`;
+  }
+  const s = state.settings;
+  return `
+    ${error ? `<div class="notice warn"><p><strong>Last sync had a problem</strong></p><small>${esc(error)}</small></div>` : ''}
+    <div class="list">
+      <div class="setting"><span class="grow">Connected as<br><span class="meta">${esc(g.email)}</span></span></div>
+      ${toggle('classroomAlerts', s.classroomAlerts, 'New Classroom work', `Synced ${ago(g.lastClassroomSync)}`)}
+      ${toggle('emailAlerts', s.emailAlerts, 'New emails', `Checked ${ago(g.lastGmailCheck)}`)}
+      <label class="setting">
+        <span class="grow">Only emails from<br><span class="meta">Leave empty for all. E.g. <em>@myschool.org</em></span></span>
+        <input type="text" data-setting="emailFromFilter" value="${esc(s.emailFromFilter)}" placeholder="Anyone" style="max-width:45%">
+      </label>
+    </div>
+    <div class="btn-row">
+      <button class="btn" data-action="google-sync">Sync now</button>
+      <button class="btn danger" data-action="google-disconnect">Disconnect</button>
+    </div>`;
+}
+
+function viewSettings() {
+  const s = state.settings;
+  const minuteOptions = [0, 2, 5, 10, 15, 20, 30];
+  const deadlineOptions = [[168, '1 week before'], [72, '3 days before'], [24, '1 day before'], [2, '2 hours before']];
+
+  return `
+    ${pageHead('Settings')}
+
+    <h2>Notifications</h2>
+    ${notificationsBlock()}
+
+    <h2>Lesson alerts</h2>
+    <div class="list">
+      ${toggle('lessonAlertsOn', !s.lessonAlertsPaused, 'Alert before lessons', 'Turn off during the holidays')}
+      <label class="setting">
+        <span class="grow">When</span>
+        <select data-setting="lessonReminderMinutes">
+          ${minuteOptions.map((m) => `<option value="${m}" ${s.lessonReminderMinutes === m ? 'selected' : ''}>
+            ${m === 0 ? 'When it starts' : `${m} min before`}</option>`).join('')}
+        </select>
+      </label>
+    </div>
+
+    <h2>Deadline reminders</h2>
+    <div class="list">
+      ${deadlineOptions.map(([hours, label]) => `
+        <label class="setting">
+          <span class="grow">${label}</span>
+          <input type="checkbox" class="toggle" data-deadline-hours="${hours}" ${s.deadlineHoursBefore.includes(hours) ? 'checked' : ''}>
+        </label>`).join('')}
+      ${toggle('deadlineMorningOf', s.deadlineMorningOf, 'On the morning it\'s due')}
+      <label class="setting">
+        <span class="grow">Morning reminder time</span>
+        <input type="time" data-setting="morningTime" value="${s.morningTime}">
+      </label>
+    </div>
+
+    <h2>Google Classroom &amp; Gmail</h2>
+    ${googleBlock()}
+
+    ${state.passwordSet ? `
+      <h2>Account</h2>
+      <div class="btn-row"><button class="btn danger" data-action="logout">Log out</button></div>` : ''}
+  `;
+}
+
+// =====================================================================
+// Pop-up forms (add / edit)
+// =====================================================================
+
+// Shows the sheet with `html` inside. `onSubmit` gets the form data and which
+// button was pressed. If it throws, the error shows in the form.
+function openSheet(html, onSubmit) {
+  sheetForm.innerHTML = html;
+  sheetForm.onsubmit = async (e) => {
+    e.preventDefault();
+    const errorEl = sheetForm.querySelector('.form-error');
+    errorEl.textContent = '';
+    try {
+      const closeSheet = await onSubmit(new FormData(sheetForm), e.submitter?.value);
+      if (closeSheet === false) return;
+      sheet.close();
+      await refresh();
+    } catch (err) {
+      errorEl.textContent = err.message;
+    }
+  };
+  sheet.showModal();
+  // Don't pop the iPhone keyboard up straight away when editing.
+  sheetForm.querySelector('[autofocus]')?.focus();
+}
+
+function sheetHead(title) {
+  return `
+    <div class="sheet-head">
+      <button type="button" class="btn small" data-action="close-sheet">Cancel</button>
+      <h3>${title}</h3>
+      <button type="submit" class="btn small primary" value="save">Save</button>
+    </div>`;
+}
+
+function sectionOptions() {
+  return `<datalist id="section-list">${allSections().map((s) => `<option value="${esc(s)}">`).join('')}</datalist>`;
+}
+
+function lessonSheet(lesson) {
+  const isNew = !lesson;
+  const day = lesson?.day ?? ui.day ?? 1;
+  const start = lesson?.start ?? lessonsOn(day).at(-1)?.end ?? '09:00';
+  const end = lesson?.end ?? addMinutes(start, 60);
+
+  openSheet(`
+    ${sheetHead(isNew ? 'New lesson' : 'Edit lesson')}
+    <label><span>Subject</span>
+      <input name="subject" list="section-list" value="${esc(lesson?.subject)}" required ${isNew ? 'autofocus' : ''}
+        placeholder="e.g. Maths" autocapitalize="words">
+    </label>
+    ${sectionOptions()}
+    <p class="field-label">${isNew ? 'Days (pick every day this lesson happens)' : 'Day'}</p>
+    <div class="days">
+      ${DAYS.map((name, i) => `
+        <label><input type="${isNew ? 'checkbox' : 'radio'}" name="day" value="${i + 1}" ${day === i + 1 ? 'checked' : ''}>
+        <span>${name.slice(0, 2)}</span></label>`).join('')}
+    </div>
+    <div class="two">
+      <label><span>Starts</span><input type="time" name="start" value="${start}" required></label>
+      <label><span>Ends</span><input type="time" name="end" value="${end}" required></label>
+    </div>
+    <div class="two">
+      <label><span>Room</span><input name="room" value="${esc(lesson?.room)}" placeholder="Optional"></label>
+      <label><span>Teacher</span><input name="teacher" value="${esc(lesson?.teacher)}" placeholder="Optional"></label>
+    </div>
+    <p class="form-error" role="alert"></p>
+    ${isNew ? '' : '<button type="submit" class="btn danger" value="delete" formnovalidate>Delete lesson</button>'}
+  `, async (form, button) => {
+    if (button === 'delete') {
+      if (!confirm(`Delete ${lesson.subject} on ${DAYS[lesson.day - 1]}?`)) return false;
+      await api('DELETE', `/api/lessons/${lesson.id}`);
+      return toast('Lesson deleted');
+    }
+    const body = {
+      subject: form.get('subject'),
+      start: form.get('start'),
+      end: form.get('end'),
+      room: form.get('room'),
+      teacher: form.get('teacher'),
+    };
+    if (isNew) {
+      const days = form.getAll('day').map(Number);
+      if (!days.length) throw new Error('Pick at least one day');
+      await api('POST', '/api/lessons', { ...body, days });
+      toast(days.length > 1 ? `Added on ${days.length} days` : 'Lesson added');
+    } else {
+      await api('PUT', `/api/lessons/${lesson.id}`, { ...body, day: Number(form.get('day')) });
+      toast('Saved');
+    }
+  });
+}
+
+function taskSheet(task, presetSection = '') {
+  const isNew = !task;
+  const fromClassroom = task?.source === 'classroom';
+  const lock = fromClassroom ? 'readonly' : ''; // Classroom fills these in itself
+
+  openSheet(`
+    ${sheetHead(isNew ? 'New task' : 'Edit task')}
+    ${fromClassroom ? '<p class="small-print" style="margin-top:-4px">From Google Classroom: title, class and due date update automatically.</p>' : ''}
+    <label><span>What needs doing</span>
+      <input name="title" value="${esc(task?.title)}" required ${lock} ${isNew ? 'autofocus' : ''} placeholder="e.g. History essay">
+    </label>
+    <label><span>Section</span>
+      <input name="section" list="section-list" value="${esc(task?.section ?? presetSection)}" ${lock}
+        placeholder="e.g. Maths, Revision, Clubs" autocapitalize="words">
+    </label>
+    ${sectionOptions()}
+    <div class="two">
+      <label><span>Due</span><input type="datetime-local" name="due" value="${toLocalInput(task?.due)}" ${lock}></label>
+      <label><span>Status</span>
+        <select name="status">
+          ${[['todo', 'To do'], ['doing', 'In progress'], ['done', 'Done']].map(([v, l]) => `
+            <option value="${v}" ${(task?.status ?? 'todo') === v ? 'selected' : ''}>${l}</option>`).join('')}
+        </select>
+      </label>
+    </div>
+    ${fromClassroom
+      ? `${task.notes ? `<label><span>Instructions</span><p class="notes">${esc(task.notes)}</p></label>` : ''}
+         <a class="btn" href="${esc(task.link)}" target="_blank" rel="noopener" style="width:100%">Open in Google Classroom</a>`
+      : `<label><span>Notes</span><textarea name="notes" rows="3" placeholder="Optional">${esc(task?.notes)}</textarea></label>`}
+    <p class="form-error" role="alert"></p>
+    ${isNew || fromClassroom ? '' : '<button type="submit" class="btn danger" value="delete" formnovalidate>Delete task</button>'}
+  `, async (form, button) => {
+    if (button === 'delete') {
+      if (!confirm(`Delete "${task.title}"?`)) return false;
+      await api('DELETE', `/api/tasks/${task.id}`);
+      return toast('Task deleted');
+    }
+    const due = form.get('due');
+    const body = fromClassroom
+      ? { status: form.get('status') }
+      : {
+        title: form.get('title'),
+        section: form.get('section'),
+        due: due ? new Date(due).toISOString() : null,
+        notes: form.get('notes'),
+        status: form.get('status'),
+      };
+    await api(isNew ? 'POST' : 'PUT', isNew ? '/api/tasks' : `/api/tasks/${task.id}`, body);
+    toast(isNew ? 'Task added' : 'Saved');
+  });
+}
+
+function sectionSheet() {
+  openSheet(`
+    ${sheetHead('New section')}
+    <label><span>Name</span>
+      <input name="name" required autofocus placeholder="e.g. Revision, Coursework, Clubs" autocapitalize="words">
+    </label>
+    <p class="small-print">Sections group your work. Lesson subjects and Classroom classes become sections automatically.</p>
+    <p class="form-error" role="alert"></p>
+  `, async (form) => {
+    await api('POST', '/api/sections', { name: form.get('name') });
+    ui.workFilter = 'active';
+    toast('Section added');
+  });
+}
+
+// =====================================================================
+// Notifications
+// =====================================================================
+
+// The server's public key arrives as text; the browser wants raw bytes.
+function keyToBytes(base64url) {
+  const base64 = (base64url + '='.repeat((4 - (base64url.length % 4)) % 4)).replace(/-/g, '+').replace(/_/g, '/');
+  return Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+}
+
+// Was this subscription made with the server's current key?
+function sameKey(sub) {
+  const key = sub.options?.applicationServerKey;
+  if (!key) return true; // the browser doesn't say; assume it's fine
+  const bytes = new Uint8Array(key);
+  const wanted = keyToBytes(state.push.publicKey);
+  return bytes.length === wanted.length && bytes.every((b, i) => b === wanted[i]);
+}
+
+async function enableNotifications() {
+  // On iPhone this must run straight from a tap, which it does (the button).
+  const permission = await Notification.requestPermission();
+  if (permission !== 'granted') {
+    render();
+    return toast('Notifications were not allowed');
+  }
+  const reg = await navigator.serviceWorker.ready;
+  let sub = await reg.pushManager.getSubscription();
+  if (sub && !sameKey(sub)) {
+    await sub.unsubscribe();
+    sub = null;
+  }
+  sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyToBytes(state.push.publicKey) });
+  const result = await api('POST', '/api/push/subscribe', sub.toJSON());
+  state.push.devices = result.devices;
+  ui.pushSubscribed = true;
+  render();
+  toast('Notifications are on');
+}
+
+// On start: find out whether this device is already subscribed, and remind the
+// server about it (in case the server's data was reset).
+async function checkPushSubscription() {
+  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) return;
+  const reg = await navigator.serviceWorker.ready;
+  const sub = await reg.pushManager.getSubscription();
+  ui.pushSubscribed = Boolean(sub) && Notification.permission === 'granted' && sameKey(sub);
+  if (ui.pushSubscribed) {
+    const result = await api('POST', '/api/push/subscribe', sub.toJSON()).catch(() => null);
+    if (result) state.push.devices = result.devices;
+  }
+  render();
+}
+
+// =====================================================================
+// Buttons
+// =====================================================================
+
+const findTask = (id) => state.tasks.find((t) => t.id === id);
+
+const actions = {
+  go: (el) => { location.hash = el.dataset.to; },
+  'close-sheet': () => sheet.close(),
+
+  'pick-day': (el) => { ui.day = Number(el.dataset.day); render(); },
+  'add-lesson': () => lessonSheet(),
+  'edit-lesson': (el) => lessonSheet(state.lessons.find((l) => l.id === el.dataset.id)),
+
+  'work-filter': (el) => { ui.workFilter = el.dataset.filter; render(); },
+  'add-task': (el) => taskSheet(null, el.dataset.section || ''),
+  'edit-task': (el) => taskSheet(findTask(el.dataset.id)),
+  'toggle-task': async (el) => {
+    const task = findTask(el.dataset.id);
+    const status = task.status === 'done' ? 'todo' : 'done';
+    task.status = status; // update the screen straight away...
+    render();
+    try {
+      await api('PUT', `/api/tasks/${task.id}`, { status }); // ...then tell the server
+    } catch (err) {
+      await refresh(); // it didn't save: show what the server really has
+      throw err;
+    }
+    if (status === 'done') toast('Nice, done ✓');
+  },
+  'add-section': () => sectionSheet(),
+  'remove-section': async (el) => {
+    await api('DELETE', `/api/sections/${encodeURIComponent(el.dataset.name)}`);
+    await refresh();
+  },
+
+  'enable-push': enableNotifications,
+  'test-push': async () => {
+    const { delivered } = await api('POST', '/api/push/test');
+    toast(delivered ? 'Sent. Check your notifications.' : 'No device received it. Try turning notifications on again.');
+  },
+
+  'google-sync': async (el) => {
+    el.disabled = true;
+    el.textContent = 'Syncing…';
+    ui.googleError = null;
+    await api('POST', '/api/google/sync');
+    await refresh();
+    toast(state.google.lastError ? 'Sync had a problem' : 'Synced');
+  },
+  'google-disconnect': async () => {
+    if (!confirm('Disconnect Google? Classroom work already in your list stays.')) return;
+    await api('POST', '/api/google/disconnect');
+    await refresh();
+  },
+  logout: async () => {
+    await fetch('/logout', { method: 'POST' });
+    location.href = '/login.html';
+  },
+};
+
+document.addEventListener('click', async (e) => {
+  const el = e.target.closest('[data-action]');
+  if (!el || !actions[el.dataset.action]) return;
+  e.preventDefault();
+  try {
+    await actions[el.dataset.action](el);
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
+// Tapping the dark area behind a pop-up closes it.
+sheet.addEventListener('click', (e) => { if (e.target === sheet) sheet.close(); });
+
+// Settings: save as soon as you change something.
+view.addEventListener('change', async (e) => {
+  const el = e.target;
+  let change;
+  if (el.dataset.deadlineHours) {
+    const hours = [...view.querySelectorAll('[data-deadline-hours]')].filter((c) => c.checked).map((c) => Number(c.dataset.deadlineHours));
+    change = { deadlineHoursBefore: hours };
+  } else if (el.dataset.setting === 'lessonAlertsOn') {
+    change = { lessonAlertsPaused: !el.checked };
+  } else if (el.dataset.setting) {
+    const value = el.type === 'checkbox' ? el.checked : el.dataset.setting === 'lessonReminderMinutes' ? Number(el.value) : el.value;
+    change = { [el.dataset.setting]: value };
+  } else {
+    return;
+  }
+  try {
+    state.settings = await api('PUT', '/api/settings', change);
+    toast('Saved');
+  } catch (err) {
+    toast(err.message);
+    render(); // put the control back how it was
+  }
+});
+
+// =====================================================================
+// Drawing the screen and moving between tabs
+// =====================================================================
+
+const views = { today: viewToday, timetable: viewTimetable, work: viewWork, settings: viewSettings };
+
+function currentTab() {
+  const name = location.hash.slice(1).split('?')[0];
+  return TABS.includes(name) ? name : 'today';
+}
+
+function render() {
+  if (!state) return;
+  const tab = currentTab();
+  view.innerHTML = views[tab]();
+  document.querySelectorAll('.tabs a').forEach((a) => {
+    a.classList.toggle('active', a.dataset.tab === tab);
+    if (a.dataset.tab === tab) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+  });
+}
+
+// After Google sign-in fails, the server sends us to #settings?googleError=...
+function readHashMessages() {
+  const params = new URLSearchParams(location.hash.split('?')[1] || '');
+  if (params.has('googleError')) {
+    ui.googleError = params.get('googleError');
+    history.replaceState(null, '', '#settings');
+  }
+}
+
+window.addEventListener('hashchange', () => {
+  readHashMessages();
+  render();
+  window.scrollTo(0, 0);
+});
+
+// Keep "Now / Next" up to date while the app is open.
+setInterval(() => {
+  if (currentTab() === 'today' && !sheet.open) render();
+}, 30_000);
+
+// Coming back to the app: fetch anything new (e.g. Classroom work synced meanwhile).
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && !sheet.open) refresh().catch(() => {});
+});
+
+// Tapping a notification while the app is open: go to the right tab.
+navigator.serviceWorker?.addEventListener('message', (e) => {
+  if (e.data?.type === 'navigate') location.hash = new URL(e.data.url, location.origin).hash;
+});
+
+async function start() {
+  readHashMessages();
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(console.error);
+  try {
+    await refresh();
+  } catch (err) {
+    view.innerHTML = `<p class="empty">Couldn't reach the server. ${esc(err.message)}</p>`;
+    return;
+  }
+  checkPushSubscription().catch(console.error);
+}
+
+start();
