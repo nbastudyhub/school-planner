@@ -7,6 +7,7 @@
 
 import * as webpush from 'web-push';
 import { db, save } from './db.js';
+import { badgeCount } from './reminders.js';
 
 export function initPush() {
   if (!db.secrets.vapid) {
@@ -34,7 +35,10 @@ export function addSubscription(sub) {
 // Send one notification to every device. Returns how many devices got it.
 // `notification` is { title, body, url, tag }.
 export async function notifyAll(notification) {
-  const payload = JSON.stringify(notification);
+  // Every notification also carries the latest number for the app icon, because
+  // iPhones only let a web app change its badge when a notification arrives.
+  const badge = badgeCount(db.tasks, db.inbox, db.settings.badge, new Date());
+  const payload = JSON.stringify({ ...notification, badge });
   const total = db.subscriptions.length;
   let delivered = 0;
   const gone = [];

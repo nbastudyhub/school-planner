@@ -20,6 +20,7 @@ export const DEFAULT_SETTINGS = {
   emailAlerts: true,
   emailFromFilter: '',          // only alert for senders containing this, e.g. "@myschool.org" (empty = all)
   classroomAlerts: true,        // alert when a new Classroom assignment appears
+  badge: 'work',                // number on the app icon: 'work', 'emails', 'both' or 'off'
 };
 
 function emptyDb() {

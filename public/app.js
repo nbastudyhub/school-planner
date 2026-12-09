@@ -671,6 +671,18 @@ function viewSettings() {
       </label>
     </div>
 
+    <h2>App icon number</h2>
+    <div class="list">
+      <label class="setting">
+        <span class="grow">Count</span>
+        <select data-setting="badge">
+          ${[['work', 'Work due today'], ['emails', 'Unread emails'], ['both', 'Both'], ['off', 'Nothing']].map(([v, l]) =>
+            `<option value="${v}" ${s.badge === v ? 'selected' : ''}>${l}</option>`).join('')}
+        </select>
+      </label>
+    </div>
+    <p class="small-print" style="margin:8px 4px 0">The red number on the Planner icon. It updates when you open the app or get a notification.</p>
+
     <h2>Deadline reminders</h2>
     <div class="list">
       ${deadlineOptions.map(([hours, label]) => `
@@ -1091,10 +1103,23 @@ function currentTab() {
   return TABS.includes(name) ? name : 'today';
 }
 
+// The number on the Home Screen icon. Same rules as badgeCount() in
+// server/reminders.js, which sets it when a notification arrives.
+function updateAppBadge() {
+  if (!('setAppBadge' in navigator)) return;
+  const endOfToday = new Date();
+  endOfToday.setHours(23, 59, 59, 999);
+  const work = state.tasks.filter((t) => t.status !== 'done' && t.due && new Date(t.due) <= endOfToday).length;
+  const emails = state.inbox.length;
+  const n = { work, emails, both: work + emails, off: 0 }[state.settings.badge] ?? 0;
+  (n > 0 ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(() => {});
+}
+
 function render() {
   if (!state) return;
   const tab = currentTab();
   view.innerHTML = views[tab]();
+  updateAppBadge();
   const count = document.getElementById('email-count');
   count.hidden = !state.inbox.length;
   count.textContent = state.inbox.length > 9 ? '9+' : state.inbox.length;

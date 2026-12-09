@@ -294,6 +294,10 @@ app.put('/api/settings', route((req, res) => {
   }
   if (b.morningTime !== undefined) s.morningTime = time(b.morningTime);
   if (b.emailFromFilter !== undefined) s.emailFromFilter = text(b.emailFromFilter, 100);
+  if (b.badge !== undefined) {
+    if (!['work', 'emails', 'both', 'off'].includes(b.badge)) throw new BadInput('Unknown badge option');
+    s.badge = b.badge;
+  }
   for (const key of ['lessonAlertsPaused', 'deadlineMorningOf', 'emailAlerts', 'classroomAlerts']) {
     if (b[key] !== undefined) s[key] = Boolean(b[key]);
   }

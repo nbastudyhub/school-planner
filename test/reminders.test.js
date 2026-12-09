@@ -5,7 +5,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { lessonAlerts, deadlineAlerts, isoDay, holidayOn } from '../server/reminders.js';
+import { lessonAlerts, deadlineAlerts, isoDay, holidayOn, badgeCount } from '../server/reminders.js';
 
 const settings = {
   lessonReminderMinutes: 5,
@@ -111,4 +111,20 @@ test('no lesson alerts on a day off, but deadline reminders still come', () => {
   assert.equal(lessonAlerts([maths], settings, wed(8, 55), {}, christmas).length, 1, 'other dates unaffected');
   const morning = deadlineAlerts([essay], settings, new Date(2026, 11, 11, 7, 30), {});
   assert.equal(morning.length, 1);
+});
+
+test('app icon number: work due today or overdue, unread emails, both, or off', () => {
+  const now = new Date(2026, 11, 9, 12, 0);
+  const tasks = [
+    { status: 'todo', due: new Date(2026, 11, 9, 17, 0).toISOString() },  // due later today: counts
+    { status: 'doing', due: new Date(2026, 11, 7, 9, 0).toISOString() },  // overdue: counts
+    { status: 'done', due: new Date(2026, 11, 9, 9, 0).toISOString() },   // finished: doesn't
+    { status: 'todo', due: new Date(2026, 11, 10, 9, 0).toISOString() },  // tomorrow: doesn't
+    { status: 'todo', due: null },                                         // no date: doesn't
+  ];
+  const inbox = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
+  assert.equal(badgeCount(tasks, inbox, 'work', now), 2);
+  assert.equal(badgeCount(tasks, inbox, 'emails', now), 3);
+  assert.equal(badgeCount(tasks, inbox, 'both', now), 5);
+  assert.equal(badgeCount(tasks, inbox, 'off', now), 0);
 });

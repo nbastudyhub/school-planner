@@ -130,3 +130,16 @@ function formatDue(date) {
     weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
   });
 }
+
+// The number on the app's Home Screen icon. `mode` is your choice in Settings:
+//   'work'   = work not done that is due today or overdue
+//   'emails' = unread emails in your inbox
+//   'both'   = the two added together
+//   'off'    = no number
+export function badgeCount(tasks, inbox, mode, now) {
+  const endOfToday = new Date(now);
+  endOfToday.setHours(23, 59, 59, 999);
+  const work = tasks.filter((t) => t.status !== 'done' && t.due && new Date(t.due) <= endOfToday).length;
+  const emails = inbox.length;
+  return { work, emails, both: work + emails, off: 0 }[mode] ?? 0;
+}

@@ -2,7 +2,7 @@
 // for this app. It is what receives a push from the server and shows it as a
 // notification, even when the app is closed.
 
-const CACHE = 'planner-v1';
+const CACHE = 'planner-v2';
 const SHELL = ['/', '/app.js', '/styles.css', '/manifest.json', '/icons/icon-192.png'];
 
 self.addEventListener('install', (event) => {
@@ -44,14 +44,23 @@ self.addEventListener('push', (event) => {
   } catch {
     data = { title: 'School Planner', body: event.data?.text() };
   }
-  event.waitUntil(self.registration.showNotification(data.title || 'School Planner', {
-    body: data.body || '',
-    tag: data.tag,
-    icon: '/icons/icon-192.png',
-    badge: '/icons/icon-192.png',
-    data: { url: data.url || '/' },
-  }));
+  event.waitUntil(Promise.all([
+    self.registration.showNotification(data.title || 'School Planner', {
+      body: data.body || '',
+      tag: data.tag,
+      icon: '/icons/icon-192.png',
+      badge: '/icons/icon-192.png',
+      data: { url: data.url || '/' },
+    }),
+    setBadge(data.badge),
+  ]));
 });
+
+// The number on the Home Screen icon (iPhone: iOS 16.4+, with notifications allowed).
+function setBadge(count) {
+  if (typeof count !== 'number' || !('setAppBadge' in self.navigator)) return Promise.resolve();
+  return (count > 0 ? self.navigator.setAppBadge(count) : self.navigator.clearAppBadge()).catch(() => {});
+}
 
 // You tapped a notification: open the app at the right screen.
 self.addEventListener('notificationclick', (event) => {
