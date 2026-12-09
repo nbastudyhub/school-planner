@@ -379,6 +379,29 @@ app.post('/api/google/disconnect', (req, res) => {
 
 // ---------- Start ----------
 
+// Adds your school's holidays from server/term-dates.json. Each one is added
+// only once, so one you remove in the app stays removed.
+function addTermDates() {
+  const file = path.resolve('server/term-dates.json');
+  if (!fs.existsSync(file)) return;
+  const done = new Set(db.sync.termDatesAdded || []);
+  let added = 0;
+  for (const h of JSON.parse(fs.readFileSync(file, 'utf8')).holidays || []) {
+    const key = `${h.start}/${h.end}/${h.name}`;
+    if (done.has(key) || !/^\d{4}-\d{2}-\d{2}$/.test(h.start) || !/^\d{4}-\d{2}-\d{2}$/.test(h.end)) continue;
+    if (!db.holidays.some((x) => x.start === h.start && x.end === h.end)) {
+      db.holidays.push({ id: newId(), name: text(h.name, 60) || 'Day off', start: h.start, end: h.end });
+      added++;
+    }
+    done.add(key);
+  }
+  db.holidays.sort((a, b) => a.start.localeCompare(b.start));
+  db.sync.termDatesAdded = [...done];
+  save();
+  if (added) console.log(`Added ${added} holidays from term-dates.json`);
+}
+
+addTermDates();
 initPush();
 app.listen(PORT, () => {
   console.log(`School Planner running at http://localhost:${PORT}  (timezone: ${Intl.DateTimeFormat().resolvedOptions().timeZone})`);
