@@ -8,7 +8,7 @@
 //      bottom) looks up that action in `actions` and runs it.
 
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
-const TABS = ['today', 'timetable', 'work', 'settings'];
+const TABS = ['today', 'timetable', 'terms', 'work', 'settings'];
 
 let state = null; // everything from the server
 const ui = { day: null, workFilter: 'active', pushSubscribed: false, googleError: null, showSteps: false, scriptFallback: null };
@@ -337,6 +337,68 @@ function viewTimetable() {
 }
 
 // =====================================================================
+// Tab: Term dates
+// =====================================================================
+
+// "2026–27": school years run September to August.
+function schoolYear(key) {
+  const [y, m] = key.split('-').map(Number);
+  const first = m >= 9 ? y : y - 1;
+  return `${first}–${String(first + 1).slice(2)}`;
+}
+
+const daysBetween = (a, b) => Math.round((fromKey(b) - fromKey(a)) / 864e5);
+
+function viewTerms() {
+  const todayKey = dateKey(new Date());
+  const upcoming = state.holidays.filter((h) => h.end >= todayKey); // finished ones are hidden
+  const current = upcoming.find((h) => h.start <= todayKey);
+  const next = upcoming.find((h) => h.start > todayKey);
+
+  // --- Countdown card ---
+  let hero = '';
+  if (current) {
+    const left = daysBetween(todayKey, current.end);
+    hero = `
+      <div class="hero">
+        <div class="label">Now</div>
+        <div class="subject">${esc(current.name)}</div>
+        <div class="detail">${left === 0 ? 'Last day off today' : `Until ${rangeText({ start: current.end, end: current.end })} · ${left} more day${left === 1 ? '' : 's'}`}</div>
+      </div>`;
+  } else if (next) {
+    const until = daysBetween(todayKey, next.start);
+    hero = `
+      <div class="hero">
+        <div class="label">Next break · ${until === 1 ? 'tomorrow' : `in ${until} days`}</div>
+        <div class="subject">${esc(next.name)}</div>
+        <div class="detail">${rangeText(next)}</div>
+      </div>`;
+  }
+
+  // --- Every upcoming day off, grouped by school year ---
+  const years = [...new Set(upcoming.map((h) => schoolYear(h.start)))];
+  const row = (h) => {
+    const days = daysBetween(h.start, h.end) + 1;
+    return `
+      <button class="row" data-action="remove-holiday" data-id="${h.id}">
+        <span class="grow"><span class="title">${esc(h.name)}</span><span class="meta">${rangeText(h)}</span></span>
+        ${h === current ? '<span class="badge">Now</span>' : `<span class="time">${days} day${days === 1 ? '' : 's'}</span>`}
+      </button>`;
+  };
+
+  return `
+    ${pageHead('Term dates', 'Holidays and days off', '<button class="btn small primary" data-action="add-holiday">+ Add</button>')}
+    ${hero}
+    ${years.length ? years.map((y) => `
+      <h2>${y}</h2>
+      <div class="list">${upcoming.filter((h) => schoolYear(h.start) === y).map(row).join('')}</div>`).join('')
+      : '<p class="empty">No holidays added yet. Tap + Add.</p>'}
+    <p class="small-print" style="margin:12px 4px 0">No lesson alerts on these days. Deadline reminders still come.
+    Tap a holiday to remove it.</p>
+  `;
+}
+
+// =====================================================================
 // Tab: Work
 // =====================================================================
 
@@ -529,21 +591,6 @@ function googleBlock() {
     </div>`;
 }
 
-function holidaysBlock() {
-  const todayKey = dateKey(new Date());
-  const upcoming = state.holidays.filter((h) => h.end >= todayKey); // hide ones that are over
-  return `
-    <div class="list">
-      ${upcoming.length ? upcoming.map((h) => `
-        <button class="row" data-action="remove-holiday" data-id="${h.id}">
-          <span class="grow"><span class="title">${esc(h.name)}</span><span class="meta">${rangeText(h)}</span></span>
-          ${h.start <= todayKey ? '<span class="badge">Now</span>' : ''}
-        </button>`).join('') : '<p class="empty">No holidays added yet.</p>'}
-    </div>
-    <div class="btn-row"><button class="btn" data-action="add-holiday">+ Add a holiday or day off</button></div>
-    <p class="small-print" style="margin:8px 4px 0">No lesson alerts on these days. Deadline reminders still come. Tap one to remove it.</p>`;
-}
-
 function colorsBlock() {
   const subjects = allSections();
   if (!subjects.length) return '<div class="card"><p class="small-print">Add lessons or work first.</p></div>';
@@ -581,9 +628,6 @@ function viewSettings() {
         </select>
       </label>
     </div>
-
-    <h2>Holidays &amp; days off</h2>
-    ${holidaysBlock()}
 
     <h2>Deadline reminders</h2>
     <div class="list">
@@ -998,7 +1042,7 @@ view.addEventListener('change', async (e) => {
 // Drawing the screen and moving between tabs
 // =====================================================================
 
-const views = { today: viewToday, timetable: viewTimetable, work: viewWork, settings: viewSettings };
+const views = { today: viewToday, timetable: viewTimetable, terms: viewTerms, work: viewWork, settings: viewSettings };
 
 function currentTab() {
   const name = location.hash.slice(1).split('?')[0];
