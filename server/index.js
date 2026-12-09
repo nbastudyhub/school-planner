@@ -107,6 +107,9 @@ app.get('/api/state', (req, res) => {
     push: { publicKey: publicKey(), devices: db.subscriptions.length },
     passwordSet: auth.passwordIsSet(),
     importer: { lastImport: db.sync.lastImport || null },
+    holidays: db.holidays,
+    colors: db.colors,
+    palette: PALETTE,
   });
 });
 
@@ -227,6 +230,49 @@ app.delete('/api/sections/:name', route((req, res) => {
   db.sections = db.sections.filter((s) => s !== req.params.name);
   save();
   res.json(db.sections);
+}));
+
+// ---------- Holidays and days off ----------
+
+function dateOnly(v, name) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v) || isNaN(new Date(v))) throw new BadInput(`${name} must be a date`);
+  return v;
+}
+
+app.post('/api/holidays', route((req, res) => {
+  const start = dateOnly(req.body.start, 'First day');
+  const end = dateOnly(req.body.end || start, 'Last day');
+  if (end < start) throw new BadInput('The last day must be on or after the first day');
+  const holiday = { id: newId(), name: text(req.body.name, 60) || 'Day off', start, end };
+  db.holidays.push(holiday);
+  db.holidays.sort((a, b) => a.start.localeCompare(b.start));
+  save();
+  res.json(holiday);
+}));
+
+app.delete('/api/holidays/:id', route((req, res) => {
+  db.holidays = db.holidays.filter((h) => h.id !== req.params.id);
+  save();
+  res.json({ ok: true });
+}));
+
+// ---------- Subject colours ----------
+
+// Every colour is dark enough for white text on top (contrast 4.5:1 or more).
+const PALETTE = [
+  ['Green', '#2b7a62'], ['Teal', '#1a7a8c'], ['Blue', '#3b62b5'], ['Navy', '#2c4a7a'], ['Indigo', '#4f46b8'],
+  ['Purple', '#7350ad'], ['Magenta', '#9c3d9c'], ['Pink', '#b0456f'], ['Red', '#b42e2e'], ['Orange', '#b4541a'],
+  ['Mustard', '#8a6a10'], ['Olive', '#5f7a25'], ['Brown', '#7a5230'], ['Grey', '#4a5568'],
+].map(([name, hex]) => ({ name, hex }));
+
+// { subject: "Maths", color: "#3b62b5" } sets a colour; color: null goes back to automatic.
+app.put('/api/colors', route((req, res) => {
+  const subject = required(text(req.body.subject, 60), 'Subject');
+  if (req.body.color == null) delete db.colors[subject];
+  else if (PALETTE.some((p) => p.hex === req.body.color)) db.colors[subject] = req.body.color;
+  else throw new BadInput('Pick one of the colours shown');
+  save();
+  res.json(db.colors);
 }));
 
 // ---------- Settings ----------

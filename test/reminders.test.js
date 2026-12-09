@@ -5,7 +5,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { lessonAlerts, deadlineAlerts, isoDay } from '../server/reminders.js';
+import { lessonAlerts, deadlineAlerts, isoDay, holidayOn } from '../server/reminders.js';
 
 const settings = {
   lessonReminderMinutes: 5,
@@ -94,4 +94,21 @@ test('no morning reminder when the work is due before the morning reminder time'
   const early = { ...essay, due: new Date(2026, 11, 11, 7, 0).toISOString() };
   const alerts = deadlineAlerts([early], settings, new Date(2026, 11, 11, 6, 59), {});
   assert.equal(alerts.filter((a) => a.key.endsWith(':morning')).length, 0);
+});
+
+const christmas = [{ id: 'h1', name: 'Christmas holidays', start: '2026-12-19', end: '2027-01-04' }];
+const inset = [{ id: 'h2', name: 'Training day', start: '2026-12-09', end: '2026-12-09' }];
+
+test('holidays: both end days count, the days either side do not', () => {
+  assert.equal(holidayOn(new Date(2026, 11, 18, 23, 59), christmas), null);
+  assert.equal(holidayOn(new Date(2026, 11, 19, 0, 1), christmas).name, 'Christmas holidays');
+  assert.equal(holidayOn(new Date(2027, 0, 4, 12), christmas).name, 'Christmas holidays');
+  assert.equal(holidayOn(new Date(2027, 0, 5, 8), christmas), null);
+});
+
+test('no lesson alerts on a day off, but deadline reminders still come', () => {
+  assert.equal(lessonAlerts([maths], settings, wed(8, 55), {}, inset).length, 0);
+  assert.equal(lessonAlerts([maths], settings, wed(8, 55), {}, christmas).length, 1, 'other dates unaffected');
+  const morning = deadlineAlerts([essay], settings, new Date(2026, 11, 11, 7, 30), {});
+  assert.equal(morning.length, 1);
 });

@@ -194,7 +194,7 @@ To stop it, run **stop**. If the key ever leaks, click **New key** in Settings a
 | Change when alerts happen by default | `DEFAULT_SETTINGS` in `server/db.js` |
 | Add a new setting | `DEFAULT_SETTINGS` in `server/db.js` → the `PUT /api/settings` route in `server/index.js` → `viewSettings()` in `public/app.js` |
 | Check email or Classroom more or less often | `startScheduler()` in `server/scheduler.js` |
-| Change colours | the top of `public/styles.css` (and `PALETTE` in `public/app.js` for subject colours) |
+| Change colours | the top of `public/styles.css`; the subject colour choices are `PALETTE` in `server/index.js` |
 | Change a screen | `viewToday()`, `viewTimetable()`, `viewWork()`, `viewSettings()` in `public/app.js` |
 | See everything the app has stored | `data/db.json` |
 
@@ -216,7 +216,6 @@ If you change `public/sw.js`, bump `CACHE` at its top (e.g. `planner-v2`) so pho
 
 ## Ideas for next steps
 
-- Week A / Week B timetables (common in UK schools)
-- Term dates, so lesson alerts switch off by themselves in the holidays
-- Choose your own colour for each subject
+- Week A / Week B timetables (some UK schools use them)
 - A "focus timer" for homework sessions
+- Pick a colour straight from the Work tab

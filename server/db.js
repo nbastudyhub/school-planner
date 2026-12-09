@@ -33,6 +33,8 @@ function emptyDb() {
     settings: { ...DEFAULT_SETTINGS },
     google: null,       // Google connection (refresh token etc.) once you sign in
     sync: {},           // Classroom/Gmail progress: what's already been seen
+    holidays: [],       // holidays and days off: no lesson alerts on these dates
+    colors: {},         // colours you picked for subjects, e.g. { "Maths": "#3b62b5" }
     secrets: {},        // keys the server generates for itself on first run
   };
 }

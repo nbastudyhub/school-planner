@@ -27,7 +27,7 @@ function every(ms, fn) {
 async function checkReminders() {
   const now = new Date();
   const alerts = [
-    ...lessonAlerts(db.lessons, db.settings, now, db.sent),
+    ...lessonAlerts(db.lessons, db.settings, now, db.sent, db.holidays),
     ...deadlineAlerts(db.tasks, db.settings, now, db.sent),
   ];
   if (!alerts.length) return;

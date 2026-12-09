@@ -36,8 +36,15 @@ export function dateKey(date) {
   return `${y}-${m}-${d}`;
 }
 
-export function lessonAlerts(lessons, settings, now, sent) {
-  if (settings.lessonAlertsPaused) return [];
+// Is `date` inside one of your holidays / days off? Each holiday is
+// { name, start: "2026-12-19", end: "2027-01-04" } and includes both end days.
+export function holidayOn(date, holidays = []) {
+  const day = dateKey(date);
+  return holidays.find((h) => h.start <= day && day <= h.end) || null;
+}
+
+export function lessonAlerts(lessons, settings, now, sent, holidays = []) {
+  if (settings.lessonAlertsPaused || holidayOn(now, holidays)) return [];
   const minutes = Number(settings.lessonReminderMinutes) || 0;
   const alerts = [];
 

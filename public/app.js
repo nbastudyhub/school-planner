@@ -77,14 +77,31 @@ function ago(iso) {
   return new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 }
 
-// Each section (subject) always gets the same colour, picked from its name.
+// A subject's colour: the one you picked in Settings, or else one chosen
+// automatically from its name (so it stays the same every time).
 // All of them are dark enough for white text on top (contrast 4.5:1 or more).
 const PALETTE = ['#2b7a62', '#3b62b5', '#b0456f', '#b4541a', '#7350ad', '#1a7a8c', '#8a6a10', '#5f7a25'];
 function colorFor(name) {
   if (!name) return 'var(--muted)';
+  return state?.colors?.[name] || autoColorFor(name);
+}
+function autoColorFor(name) {
   let h = 0;
   for (const c of name) h = (h * 31 + c.charCodeAt(0)) >>> 0;
   return PALETTE[h % PALETTE.length];
+}
+
+// "2026-12-09" for a date (local time), the format holidays are stored in.
+const dateKey = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const fromKey = (key) => { const [y, m, d] = key.split('-').map(Number); return new Date(y, m - 1, d); };
+
+// The holiday or day off that includes `date`, if any.
+const holidayOn = (date) => state.holidays.find((h) => h.start <= dateKey(date) && dateKey(date) <= h.end) || null;
+
+// "Sat 19 Dec – Mon 4 Jan", or "Fri 5 Feb" for a single day.
+function rangeText(h) {
+  const f = (key) => fromKey(key).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+  return h.start === h.end ? f(h.start) : `${f(h.start)} – ${f(h.end)}`;
 }
 
 const lessonsOn = (day) => state.lessons
@@ -179,7 +196,8 @@ function pageHead(title, sub, button = '') {
 function viewToday() {
   const now = new Date();
   const nowMin = now.getHours() * 60 + now.getMinutes();
-  const today = lessonsOn(isoDay(now));
+  const holiday = holidayOn(now);
+  const today = holiday ? [] : lessonsOn(isoDay(now)); // no lessons on a day off
   const current = today.find((l) => minutesOf(l.start) <= nowMin && nowMin < minutesOf(l.end));
   const next = today.find((l) => minutesOf(l.start) > nowMin);
 
@@ -213,18 +231,22 @@ function viewToday() {
         <div class="detail">${next.start}–${next.end}${next.room ? ` · ${esc(next.room)}` : ''}</div>
       </div>`;
   } else {
-    // Nothing left today: find the next day that has lessons.
+    // Nothing left today: find the next school day that has lessons
+    // (skipping holidays, so this can be weeks away).
     let nextDay = null;
-    for (let i = 1; i <= 7 && !nextDay; i++) {
+    for (let i = 1; i <= 120 && !nextDay; i++) {
       const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + i);
-      const first = lessonsOn(isoDay(d))[0];
-      if (first) nextDay = { lesson: first, label: i === 1 ? 'Tomorrow' : DAYS[isoDay(d) - 1] };
+      const first = holidayOn(d) ? null : lessonsOn(isoDay(d))[0];
+      const label = i === 1 ? 'Tomorrow' : i < 7 ? DAYS[isoDay(d) - 1]
+        : d.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'short' });
+      if (first) nextDay = { lesson: first, label };
     }
+    const label = holiday ? `${esc(holiday.name)} · no lessons` : today.length ? 'Lessons finished' : 'No lessons today';
     hero = `
       <div class="hero">
-        <div class="label">${today.length ? 'Lessons finished' : 'No lessons today'}</div>
+        <div class="label">${label}</div>
         <div class="subject">${nextDay ? esc(nextDay.lesson.subject) : 'Free'}</div>
-        <div class="detail">${nextDay ? `${nextDay.label} at ${nextDay.lesson.start}` : ''}</div>
+        <div class="detail">${nextDay ? `${holiday ? 'Back ' : ''}${nextDay.label} at ${nextDay.lesson.start}` : ''}</div>
       </div>`;
   }
 
@@ -507,6 +529,36 @@ function googleBlock() {
     </div>`;
 }
 
+function holidaysBlock() {
+  const todayKey = dateKey(new Date());
+  const upcoming = state.holidays.filter((h) => h.end >= todayKey); // hide ones that are over
+  return `
+    <div class="list">
+      ${upcoming.length ? upcoming.map((h) => `
+        <button class="row" data-action="remove-holiday" data-id="${h.id}">
+          <span class="grow"><span class="title">${esc(h.name)}</span><span class="meta">${rangeText(h)}</span></span>
+          ${h.start <= todayKey ? '<span class="badge">Now</span>' : ''}
+        </button>`).join('') : '<p class="empty">No holidays added yet.</p>'}
+    </div>
+    <div class="btn-row"><button class="btn" data-action="add-holiday">+ Add a holiday or day off</button></div>
+    <p class="small-print" style="margin:8px 4px 0">No lesson alerts on these days. Deadline reminders still come. Tap one to remove it.</p>`;
+}
+
+function colorsBlock() {
+  const subjects = allSections();
+  if (!subjects.length) return '<div class="card"><p class="small-print">Add lessons or work first.</p></div>';
+  const nameOf = (hex) => state.palette.find((p) => p.hex === hex)?.name || 'Custom';
+  return `
+    <div class="list">
+      ${subjects.map((s) => `
+        <button class="row" data-action="pick-color" data-subject="${esc(s)}">
+          <span class="dot big" style="background:${colorFor(s)}"></span>
+          <span class="grow"><span class="title">${esc(s)}</span></span>
+          <span class="meta">${state.colors[s] ? nameOf(state.colors[s]) : 'Automatic'}</span>
+        </button>`).join('')}
+    </div>`;
+}
+
 function viewSettings() {
   const s = state.settings;
   const minuteOptions = [0, 2, 5, 10, 15, 20, 30];
@@ -520,7 +572,7 @@ function viewSettings() {
 
     <h2>Lesson alerts</h2>
     <div class="list">
-      ${toggle('lessonAlertsOn', !s.lessonAlertsPaused, 'Alert before lessons', 'Turn off during the holidays')}
+      ${toggle('lessonAlertsOn', !s.lessonAlertsPaused, 'Alert before lessons', 'Switch off to pause them all')}
       <label class="setting">
         <span class="grow">When</span>
         <select data-setting="lessonReminderMinutes">
@@ -529,6 +581,9 @@ function viewSettings() {
         </select>
       </label>
     </div>
+
+    <h2>Holidays &amp; days off</h2>
+    ${holidaysBlock()}
 
     <h2>Deadline reminders</h2>
     <div class="list">
@@ -543,6 +598,9 @@ function viewSettings() {
         <input type="time" data-setting="morningTime" value="${s.morningTime}">
       </label>
     </div>
+
+    <h2>Subject colours</h2>
+    ${colorsBlock()}
 
     <h2>Google Classroom &amp; Gmail</h2>
     ${importBlock()}
@@ -700,6 +758,46 @@ function taskSheet(task, presetSection = '') {
   });
 }
 
+function holidaySheet() {
+  const today = dateKey(new Date());
+  openSheet(`
+    ${sheetHead('Holiday or day off')}
+    <label><span>Name</span>
+      <input name="name" required autofocus placeholder="e.g. Christmas holidays, Half term, Training day" autocapitalize="sentences">
+    </label>
+    <div class="two">
+      <label><span>First day</span><input type="date" name="start" value="${today}" required></label>
+      <label><span>Last day</span><input type="date" name="end" placeholder="Same day"></label>
+    </div>
+    <p class="small-print">Leave the last day empty for a single day off.</p>
+    <p class="form-error" role="alert"></p>
+  `, async (form) => {
+    await api('POST', '/api/holidays', { name: form.get('name'), start: form.get('start'), end: form.get('end') || form.get('start') });
+    toast('Holiday added');
+  });
+}
+
+function colorSheet(subject) {
+  const current = state.colors[subject] || '';
+  const swatch = (value, hex, name) => `
+    <label class="swatch">
+      <input type="radio" name="color" value="${value}" ${current === value ? 'checked' : ''}>
+      <span style="background:${hex}"></span><small>${name}</small>
+    </label>`;
+  openSheet(`
+    ${sheetHead(esc(subject))}
+    <p class="field-label">Pick a colour</p>
+    <div class="swatches">
+      ${swatch('', autoColorFor(subject), 'Auto')}
+      ${state.palette.map((p) => swatch(p.hex, p.hex, p.name)).join('')}
+    </div>
+    <p class="form-error" role="alert"></p>
+  `, async (form) => {
+    await api('PUT', '/api/colors', { subject, color: form.get('color') || null });
+    toast('Colour saved');
+  });
+}
+
 function sectionSheet() {
   openSheet(`
     ${sheetHead('New section')}
@@ -804,6 +902,16 @@ const actions = {
     await api('DELETE', `/api/sections/${encodeURIComponent(el.dataset.name)}`);
     await refresh();
   },
+
+  'add-holiday': () => holidaySheet(),
+  'remove-holiday': async (el) => {
+    const h = state.holidays.find((x) => x.id === el.dataset.id);
+    if (!confirm(`Remove ${h.name} (${rangeText(h)})?`)) return;
+    await api('DELETE', `/api/holidays/${h.id}`);
+    await refresh();
+    toast('Removed');
+  },
+  'pick-color': (el) => colorSheet(el.dataset.subject),
 
   'enable-push': enableNotifications,
   'test-push': async () => {
