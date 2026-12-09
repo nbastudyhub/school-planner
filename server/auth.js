@@ -21,7 +21,7 @@ function sessionToken() {
   return crypto.createHmac('sha256', db.secrets.session).update(`session:${PASSWORD}`).digest('hex');
 }
 
-function safeEqual(a, b) {
+export function safeEqual(a, b) {
   const ba = Buffer.from(String(a));
   const bb = Buffer.from(String(b));
   return ba.length === bb.length && crypto.timingSafeEqual(ba, bb);

@@ -12,6 +12,9 @@
 // from and its subject, but can't open the email itself.
 
 import { db, save } from './db.js';
+import { applyClassroom, applyEmails } from './importer.js';
+
+export { senderName } from './importer.js';
 
 const SCOPES = [
   'openid',
@@ -38,8 +41,8 @@ export function status() {
     email: g?.email || null,
     needsReconnect: Boolean(g?.needsReconnect),
     lastError: g?.lastError || null,
-    lastGmailCheck: g?.lastGmailCheck || null,
-    lastClassroomSync: g?.lastClassroomSync || null,
+    lastGmailCheck: db.sync.lastGmailCheck || null,
+    lastClassroomSync: db.sync.lastClassroomSync || null,
   };
 }
 
@@ -140,118 +143,47 @@ async function getAllPages(url, listField) {
 
 // ---------- Gmail ----------
 
-// Returns the emails that arrived since the last check (and keeps a list of
-// recent ones for the Today screen). On the very first check it only takes note
-// of what's already in your inbox, so you don't get a burst of old emails.
+// Returns the emails that arrived since the last check (see applyEmails in
+// importer.js for how "new" is decided).
 export async function checkGmail() {
-  const g = db.google;
   // The newest 25 unread emails in your inbox. (The metadata permission doesn't
   // allow Gmail search, so we filter by Gmail's INBOX and UNREAD labels instead.)
   const list = await gapi('https://gmail.googleapis.com/gmail/v1/users/me/messages?labelIds=INBOX&labelIds=UNREAD&maxResults=25');
   const ids = (list.messages || []).map((m) => m.id);
 
-  const firstRun = !g.seenEmailIds;
-  const seen = new Set(g.seenEmailIds || []);
-  const fresh = firstRun ? [] : ids.filter((id) => !seen.has(id));
-
-  const newEmails = [];
-  for (const id of fresh.reverse()) { // oldest first
+  return applyEmails(ids, async (id) => {
     const msg = await gapi(
       `https://gmail.googleapis.com/gmail/v1/users/me/messages/${id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject`,
     );
     const header = (name) => msg.payload?.headers?.find((h) => h.name === name)?.value || '';
-    newEmails.push({
+    return {
       id,
       from: header('From'),
       subject: header('Subject') || '(no subject)',
       snippet: decodeEntities(msg.snippet || ''),
       date: new Date(Number(msg.internalDate)).toISOString(),
-      link: `https://mail.google.com/mail/u/?authuser=${encodeURIComponent(g.email)}#inbox/${id}`,
-    });
-  }
-
-  // Remember what we've seen (the most recent 500 is plenty).
-  g.seenEmailIds = [...ids, ...[...seen].filter((id) => !ids.includes(id))].slice(0, 500);
-  g.lastGmailCheck = new Date().toISOString();
-  db.emails = [...newEmails.reverse(), ...db.emails].slice(0, 30);
-  save();
-  return newEmails;
+      link: `https://mail.google.com/mail/u/?authuser=${encodeURIComponent(db.google.email)}#inbox/${id}`,
+    };
+  });
 }
 
 function decodeEntities(s) {
   return s.replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 }
 
-// "Ms Smith <smith@school.org>" -> "Ms Smith"
-export function senderName(from) {
-  const m = from.match(/^"?([^"<]+?)"?\s*</);
-  return m ? m[1] : from;
-}
-
 // ---------- Google Classroom ----------
 
-// Copies your Classroom assignments into your work list, one section per class.
-// Returns the assignments that are new since the last sync.
+// Fetches your Classroom assignments and hands them to applyClassroom in
+// importer.js. Returns the assignments that are new since the last sync.
 export async function syncClassroom() {
-  const g = db.google;
-  const firstRun = !g.classroomSyncedOnce;
-  const now = Date.now();
-  const added = [];
-
   const courses = await getAllPages(
     'https://classroom.googleapis.com/v1/courses?studentId=me&courseStates=ACTIVE', 'courses');
 
   for (const course of courses) {
     const base = `https://classroom.googleapis.com/v1/courses/${course.id}`;
-    const work = await getAllPages(`${base}/courseWork?courseWorkStates=PUBLISHED`, 'courseWork');
+    course.work = await getAllPages(`${base}/courseWork?courseWorkStates=PUBLISHED`, 'courseWork');
     // "-" means "every assignment in this class": one request instead of one per assignment.
-    const submissions = await getAllPages(`${base}/courseWork/-/studentSubmissions?userId=me`, 'studentSubmissions');
-    const stateByWork = Object.fromEntries(submissions.map((s) => [s.courseWorkId, s.state]));
-
-    for (const cw of work) {
-      const due = classroomDue(cw);
-      const id = `gc_${cw.id}`;
-      const existing = db.tasks.find((t) => t.id === id);
-
-      // Skip old assignments we've never seen (anything due over a week ago,
-      // or with no due date and created over 60 days ago).
-      const created = new Date(cw.creationTime).getTime();
-      const tooOld = due ? new Date(due).getTime() < now - 7 * 864e5 : created < now - 60 * 864e5;
-      if (!existing && tooOld) continue;
-
-      const handedIn = ['TURNED_IN', 'RETURNED'].includes(stateByWork[cw.id]);
-      const fields = {
-        title: cw.title,
-        section: course.name,
-        due,
-        notes: cw.description || '',
-        link: cw.alternateLink,
-        source: 'classroom',
-      };
-
-      if (existing) {
-        Object.assign(existing, fields);
-        if (handedIn) existing.status = 'done';
-      } else {
-        const task = { id, ...fields, status: handedIn ? 'done' : 'todo', createdAt: new Date().toISOString() };
-        db.tasks.push(task);
-        if (!firstRun && !handedIn) added.push(task);
-      }
-    }
+    course.submissions = await getAllPages(`${base}/courseWork/-/studentSubmissions?userId=me`, 'studentSubmissions');
   }
-
-  g.classroomSyncedOnce = true;
-  g.lastClassroomSync = new Date().toISOString();
-  save();
-  return added;
-}
-
-// Classroom gives due dates in UTC as {year, month, day} + {hours, minutes}.
-function classroomDue(cw) {
-  if (!cw.dueDate) return null;
-  const { year, month, day } = cw.dueDate;
-  // Google leaves out zero values, so 15:00 arrives as { hours: 15 }. If there
-  // is no due time at all, treat it as the end of that day.
-  const { hours = 0, minutes = 0 } = cw.dueTime || { hours: 23, minutes: 59 };
-  return new Date(Date.UTC(year, month - 1, day, hours, minutes)).toISOString();
+  return applyClassroom(courses);
 }

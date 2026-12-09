@@ -4,19 +4,79 @@
 // Start it with:  npm start   (or  npm run dev  to restart on every code change)
 
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
 import { db, save, newId } from './db.js';
 import * as auth from './auth.js';
 import * as google from './google.js';
 import { initPush, publicKey, addSubscription, notifyAll } from './push.js';
-import { startScheduler, checkEmail, syncClassroom } from './scheduler.js';
+import { startScheduler, checkEmail, syncClassroom, notifyNewEmails, notifyNewWork } from './scheduler.js';
+import { applyClassroom, applyEmails } from './importer.js';
 
 const PORT = Number(process.env.PORT) || 3000;
 const PUBLIC = path.resolve('public');
 
 const app = express();
 app.set('trust proxy', 1); // hosting services put a proxy in front; this lets us see https
+
+// ---------- Import from the Apps Script in your school Google account ----------
+//
+// For schools that block "Connect Google": a script inside your school account
+// (server/apps-script.gs) sends your Classroom work and new emails here every
+// 10 minutes. It can't log in with your password, so it proves who it is with
+// a secret import key instead. Copy the script from Settings to get your key.
+
+function importKey() {
+  if (!db.secrets.importKey) {
+    db.secrets.importKey = crypto.randomBytes(24).toString('base64url');
+    save();
+  }
+  return db.secrets.importKey;
+}
+
+const cleanText = (v, max) => String(v ?? '').trim().slice(0, max);
+
+app.post('/api/import', express.json({ limit: '5mb' }), async (req, res) => {
+  const key = (req.headers.authorization || '').replace(/^Bearer /, '');
+  if (!auth.safeEqual(key, importKey())) {
+    await new Promise((r) => setTimeout(r, 1000)); // slow down key guessing
+    return res.status(401).json({ error: 'Wrong import key. Copy the script again from Settings.' });
+  }
+  try {
+    const { courses, emails } = req.body || {};
+    let newWork = [];
+    let newEmails = [];
+    if (Array.isArray(courses)) {
+      newWork = applyClassroom(courses.filter((c) => c && typeof c === 'object'));
+    }
+    if (Array.isArray(emails)) {
+      const byId = new Map();
+      for (const e of emails.slice(0, 100)) {
+        if (!e?.id) continue;
+        const date = new Date(e.date);
+        byId.set(cleanText(e.id, 100), {
+          id: cleanText(e.id, 100),
+          from: cleanText(e.from, 200),
+          subject: cleanText(e.subject, 300) || '(no subject)',
+          snippet: '',
+          date: (isNaN(date) ? new Date() : date).toISOString(),
+          link: typeof e.link === 'string' && e.link.startsWith('https://mail.google.com/') ? e.link : '',
+        });
+      }
+      newEmails = await applyEmails([...byId.keys()], (id) => byId.get(id));
+    }
+    db.sync.lastImport = new Date().toISOString();
+    save();
+    await notifyNewWork(newWork);
+    await notifyNewEmails(newEmails);
+    res.json({ ok: true, newWork: newWork.length, newEmails: newEmails.length });
+  } catch (err) {
+    console.error('[import]', err);
+    res.status(500).json({ error: 'Could not import that data' });
+  }
+});
+
 app.use(express.json());
 
 // ---------- Pages anyone can load (needed before logging in) ----------
@@ -46,6 +106,7 @@ app.get('/api/state', (req, res) => {
     google: google.status(),
     push: { publicKey: publicKey(), devices: db.subscriptions.length },
     passwordSet: auth.passwordIsSet(),
+    importer: { lastImport: db.sync.lastImport || null },
   });
 });
 
@@ -210,6 +271,20 @@ app.post('/api/push/test', async (req, res) => {
     tag: 'test',
   });
   res.json({ delivered });
+});
+
+// The Apps Script, with your Planner's address and import key filled in.
+app.get('/api/apps-script', (req, res) => {
+  const base = (process.env.BASE_URL || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
+  const template = fs.readFileSync(path.resolve('server/apps-script.gs'), 'utf8');
+  res.type('text/plain').send(template.replace('{{PLANNER_URL}}', base).replace('{{IMPORT_KEY}}', importKey()));
+});
+
+// Makes a new import key (the old script stops working until you copy the new one).
+app.post('/api/import/new-key', (req, res) => {
+  delete db.secrets.importKey;
+  importKey();
+  res.json({ ok: true });
 });
 
 // ---------- Google ----------

@@ -11,7 +11,7 @@ const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'
 const TABS = ['today', 'timetable', 'work', 'settings'];
 
 let state = null; // everything from the server
-const ui = { day: null, workFilter: 'active', pushSubscribed: false, googleError: null };
+const ui = { day: null, workFilter: 'active', pushSubscribed: false, googleError: null, showSteps: false, scriptFallback: null };
 
 const view = document.getElementById('view');
 const sheet = document.getElementById('sheet');
@@ -235,7 +235,7 @@ function viewToday() {
     .sort(byDue);
 
   // --- Latest emails ---
-  const emails = state.google.connected ? state.emails.slice(0, 5) : [];
+  const emails = syncing() ? state.emails.slice(0, 5) : [];
 
   const dateText = now.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
 
@@ -254,7 +254,7 @@ function viewToday() {
         : '<p class="empty">Nothing due in the next 7 days 🎉</p>'}
     </div>
 
-    ${state.google.connected ? `
+    ${syncing() ? `
       <h2>Recent emails</h2>
       <div class="list">
         ${emails.length ? emails.map((e) => `
@@ -430,38 +430,76 @@ function toggle(setting, checked, label, meta = '') {
     </label>`;
 }
 
-function googleBlock() {
-  const g = state.google;
-  if (!g.configured) {
-    return `
-      <div class="card">
-        <p><strong>Not set up yet</strong></p>
-        <p class="small-print">To link Google Classroom and Gmail, follow step 4 in README.md, then restart the server.</p>
-      </div>`;
-  }
-  const error = ui.googleError || g.lastError;
-  if (!g.connected || g.needsReconnect) {
-    return `
-      ${error ? `<div class="notice warn"><p><strong>Google problem</strong></p><small>${esc(error)}</small></div>` : ''}
-      <div class="card">
-        <p>${g.needsReconnect ? 'Your Google sign-in has expired.' : 'Connect your school Google account to bring in Classroom work and email alerts.'}</p>
-        <div class="btn-row"><a class="btn primary" href="/auth/google">${g.needsReconnect ? 'Reconnect Google' : 'Connect Google'}</a></div>
-        <p class="small-print">The app can only <em>read</em>: your Classroom work, and who your emails are from and their subjects
-        (not the emails themselves). It can't send or change anything.
-        If connecting fails inside the Home Screen app, open this site in Safari, log in and connect there instead. You only do it once.</p>
-      </div>`;
-  }
+// Is Classroom/Gmail data arriving by either route?
+const syncing = () => state.google.connected || Boolean(state.importer.lastImport);
+
+// The alert switches for Classroom and email, shown once data is arriving.
+function syncAlerts() {
   const s = state.settings;
+  const last = [state.importer.lastImport, state.google.lastClassroomSync].filter(Boolean).sort().at(-1);
   return `
-    ${error ? `<div class="notice warn"><p><strong>Last sync had a problem</strong></p><small>${esc(error)}</small></div>` : ''}
     <div class="list">
-      <div class="setting"><span class="grow">Connected as<br><span class="meta">${esc(g.email)}</span></span></div>
-      ${toggle('classroomAlerts', s.classroomAlerts, 'New Classroom work', `Synced ${ago(g.lastClassroomSync)}`)}
-      ${toggle('emailAlerts', s.emailAlerts, 'New emails', `Checked ${ago(g.lastGmailCheck)}`)}
+      ${toggle('classroomAlerts', s.classroomAlerts, 'New Classroom work', `Last synced ${ago(last)}`)}
+      ${toggle('emailAlerts', s.emailAlerts, 'New emails')}
       <label class="setting">
         <span class="grow">Only emails from<br><span class="meta">Leave empty for all. E.g. <em>@myschool.org</em></span></span>
         <input type="text" data-setting="emailFromFilter" value="${esc(s.emailFromFilter)}" placeholder="Anyone" style="max-width:45%">
       </label>
+    </div>`;
+}
+
+// Route 1: the Apps Script that runs inside your school Google account.
+function importBlock() {
+  const last = state.importer.lastImport;
+  const stale = last && Date.now() - new Date(last) > 30 * 60 * 1000; // should arrive every 10 min
+  const steps = `
+    <ol class="steps">
+      <li>Do this on a <strong>computer</strong>: open this Planner there, log in, and come to Settings.</li>
+      <li>Click <strong>Copy script</strong> below. It has your Planner's address and a secret key filled in.</li>
+      <li>Go to <strong>script.google.com</strong> with your <strong>school</strong> account and open your test project (or make a new one).</li>
+      <li>Select all the code, delete it, and paste.</li>
+      <li>If it's a new project: next to <strong>Services</strong> click <strong>+</strong> and add <strong>Google Classroom API</strong>.</li>
+      <li>Click <strong>Save</strong>, pick <strong>setup</strong> in the function menu, click <strong>Run</strong> and allow access.</li>
+    </ol>`;
+  return `
+    ${stale ? `<div class="notice warn"><p><strong>The script hasn't synced for a while</strong></p>
+      <small>Last sync ${ago(last)}. Open it at script.google.com and check <strong>Executions</strong> on the left for errors.</small></div>` : ''}
+    <div class="card">
+      ${last
+        ? `<p><strong>✅ Syncing from your school account</strong></p><p class="small-print">Last sync ${ago(last)}. It runs every 10 minutes.</p>`
+        : `<p><strong>Sync with a script in your school account</strong></p>
+           <p class="small-print">Works even when your school blocks "Connect Google". The script reads your Classroom work and
+           the sender and subject of new emails, and sends them only to this Planner.</p>${steps}`}
+      <div class="btn-row">
+        <button class="btn ${last ? '' : 'primary'}" data-action="copy-script">Copy script</button>
+        ${last ? '<button class="btn" data-action="show-steps">Setup steps</button>' : ''}
+        <button class="btn danger" data-action="new-import-key">New key</button>
+      </div>
+      ${ui.showSteps && last ? steps : ''}
+      ${ui.scriptFallback ? `<label style="margin-top:12px"><span>Select all of this and copy it</span>
+        <textarea rows="8" readonly>${esc(ui.scriptFallback)}</textarea></label>` : ''}
+    </div>`;
+}
+
+// Route 2: "Connect Google" (only works if your school allows it).
+function googleBlock() {
+  const g = state.google;
+  if (!g.configured) return '';
+  const error = ui.googleError || g.lastError;
+  if (!g.connected || g.needsReconnect) {
+    return `
+      <h2>Connect Google directly</h2>
+      ${error ? `<div class="notice warn"><p><strong>Google problem</strong></p><small>${esc(error)}</small></div>` : ''}
+      <div class="card">
+        <p>${g.needsReconnect ? 'Your Google sign-in has expired.' : 'Only works if your school allows this app. If it says "Access blocked", use the script above instead.'}</p>
+        <div class="btn-row"><a class="btn" href="/auth/google">${g.needsReconnect ? 'Reconnect Google' : 'Connect Google'}</a></div>
+      </div>`;
+  }
+  return `
+    <h2>Connect Google directly</h2>
+    ${error ? `<div class="notice warn"><p><strong>Last sync had a problem</strong></p><small>${esc(error)}</small></div>` : ''}
+    <div class="list">
+      <div class="setting"><span class="grow">Connected as<br><span class="meta">${esc(g.email)}</span></span></div>
     </div>
     <div class="btn-row">
       <button class="btn" data-action="google-sync">Sync now</button>
@@ -507,6 +545,8 @@ function viewSettings() {
     </div>
 
     <h2>Google Classroom &amp; Gmail</h2>
+    ${importBlock()}
+    ${syncing() ? syncAlerts() : ''}
     ${googleBlock()}
 
     ${state.passwordSet ? `
@@ -778,6 +818,24 @@ const actions = {
     await api('POST', '/api/google/sync');
     await refresh();
     toast(state.google.lastError ? 'Sync had a problem' : 'Synced');
+  },
+  'copy-script': async () => {
+    const script = await (await fetch('/api/apps-script')).text();
+    try {
+      await navigator.clipboard.writeText(script);
+      ui.scriptFallback = null;
+      toast('Script copied. Paste it at script.google.com');
+    } catch {
+      ui.scriptFallback = script; // the browser wouldn't let us copy: show it instead
+      render();
+    }
+  },
+  'show-steps': () => { ui.showSteps = !ui.showSteps; render(); },
+  'new-import-key': async () => {
+    if (!confirm('Make a new key? The script in your Google account stops working until you copy and paste it again.')) return;
+    await api('POST', '/api/import/new-key');
+    ui.scriptFallback = null;
+    toast('New key made. Copy the script again.');
   },
   'google-disconnect': async () => {
     if (!confirm('Disconnect Google? Classroom work already in your list stays.')) return;

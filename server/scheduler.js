@@ -7,6 +7,7 @@ import { db, save } from './db.js';
 import { lessonAlerts, deadlineAlerts } from './reminders.js';
 import { notifyAll } from './push.js';
 import * as google from './google.js';
+import { senderName } from './importer.js';
 
 const SECOND = 1000;
 
@@ -75,36 +76,40 @@ async function withGoogle(job) {
 }
 
 export async function checkEmail() {
-  await withGoogle(async () => {
-    const emails = await google.checkGmail();
-    if (!db.settings.emailAlerts) return;
-    const filter = db.settings.emailFromFilter.trim().toLowerCase();
-    for (const email of emails) {
-      if (filter && !email.from.toLowerCase().includes(filter)) continue;
-      await notifyAll({
-        title: `✉️ ${google.senderName(email.from)}`,
-        body: email.subject + (email.snippet ? ` — ${email.snippet}` : ''),
-        url: '/#today',
-        tag: `email:${email.id}`,
-      });
-    }
-  });
+  await withGoogle(async () => notifyNewEmails(await google.checkGmail()));
 }
 
 export async function syncClassroom() {
-  await withGoogle(async () => {
-    const added = await google.syncClassroom();
-    if (!db.settings.classroomAlerts) return;
-    for (const task of added) {
-      const due = task.due
-        ? ` · due ${new Date(task.due).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}`
-        : '';
-      await notifyAll({
-        title: `New work in ${task.section}`,
-        body: task.title + due,
-        url: '/#work',
-        tag: `task:${task.id}`,
-      });
-    }
-  });
+  await withGoogle(async () => notifyNewWork(await google.syncClassroom()));
+}
+
+// Alerts for new emails (used by the Google connection and by /api/import).
+export async function notifyNewEmails(emails) {
+  if (!db.settings.emailAlerts) return;
+  const filter = db.settings.emailFromFilter.trim().toLowerCase();
+  for (const email of emails) {
+    if (filter && !email.from.toLowerCase().includes(filter)) continue;
+    await notifyAll({
+      title: `✉️ ${senderName(email.from)}`,
+      body: email.subject + (email.snippet ? ` — ${email.snippet}` : ''),
+      url: '/#today',
+      tag: `email:${email.id}`,
+    });
+  }
+}
+
+// Alerts for new Classroom work (used by the Google connection and by /api/import).
+export async function notifyNewWork(tasks) {
+  if (!db.settings.classroomAlerts) return;
+  for (const task of tasks) {
+    const due = task.due
+      ? ` · due ${new Date(task.due).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}`
+      : '';
+    await notifyAll({
+      title: `New work in ${task.section}`,
+      body: task.title + due,
+      url: '/#work',
+      tag: `task:${task.id}`,
+    });
+  }
 }

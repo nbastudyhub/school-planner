@@ -32,6 +32,7 @@ function emptyDb() {
     sent: {},           // which alerts have already gone out, so nothing is sent twice
     settings: { ...DEFAULT_SETTINGS },
     google: null,       // Google connection (refresh token etc.) once you sign in
+    sync: {},           // Classroom/Gmail progress: what's already been seen
     secrets: {},        // keys the server generates for itself on first run
   };
 }

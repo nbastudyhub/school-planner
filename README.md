@@ -37,7 +37,9 @@ happens it sends a **push notification** to your phone, which shows it even when
 | `server/reminders.js` | Decides **when** to alert you, and the wording. The most important logic, and fully tested. |
 | `server/scheduler.js` | The clock: runs the checks above on a timer and sends the alerts. |
 | `server/push.js` | Sends notifications to your devices. |
-| `server/google.js` | Google sign-in, Classroom sync and Gmail checks. |
+| `server/google.js` | Google sign-in, Classroom sync and Gmail checks ("Connect Google"). |
+| `server/importer.js` | Turns Classroom work and emails into tasks and alerts, whichever way they arrive. |
+| `server/apps-script.gs` | The sync script for your school Google account (for schools that block "Connect Google"). |
 | `server/auth.js` | The password that keeps the app private. |
 | `public/index.html` | The app's page: the tab bar and the pop-up form. |
 | `public/app.js` | Everything you see and tap: Today, Timetable, Work and Settings. |
@@ -164,6 +166,23 @@ While your Google project is in **Testing**, Google ends the sign-in after 7 day
 notifies you ("Reconnect Google") when that happens. To stop it, go to the **Audience** page and
 click **Publish app**. An app only you use doesn't need Google's review; you just keep seeing the
 "unverified" warning when you connect.
+
+### If your school blocks "Connect Google": use the sync script
+
+Many schools block outside apps from student accounts ("Access blocked … access_not_configured").
+A small Google Apps Script that runs *inside* your school account usually still works, and does the same job:
+every 10 minutes it sends your Classroom work (and whether you've handed it in) plus the sender and
+subject of new emails to your Planner. The code is in `server/apps-script.gs`, and the Planner receives it at
+`/api/import`, protected by a secret import key.
+
+1. On a computer, open your Planner, log in and go to **Settings → Google Classroom & Gmail**.
+2. Click **Copy script**: it has your Planner's address and import key filled in.
+3. At **script.google.com** (signed in with your school account) create a project and paste the script over the code.
+4. Next to **Services**, click **+** and add **Google Classroom API**.
+5. **Save**, choose **setup** in the function menu, click **Run** and allow access.
+
+To check it's working, look at **Executions** in the script editor, or "Last sync" in the Planner's Settings.
+To stop it, run **stop**. If the key ever leaks, click **New key** in Settings and copy the script again.
 
 ---
 
