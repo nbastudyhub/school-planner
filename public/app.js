@@ -68,6 +68,15 @@ function toLocalInput(iso) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${hhmm(d)}`;
 }
 
+// "08:50" today, "Wed 08:50" this week, otherwise "9 Dec 08:50".
+function sentTime(iso) {
+  const d = new Date(iso);
+  const days = dayDiff(d, new Date());
+  if (days === 0) return hhmm(d);
+  if (days < 7) return `${d.toLocaleDateString('en-GB', { weekday: 'short' })} ${hhmm(d)}`;
+  return `${d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} ${hhmm(d)}`;
+}
+
 function ago(iso) {
   if (!iso) return 'never';
   const mins = Math.round((Date.now() - new Date(iso)) / 60000);
@@ -713,6 +722,18 @@ function viewSettings() {
     ${importBlock()}
     ${syncing() ? syncAlerts() : ''}
     ${googleBlock()}
+
+    <h2>Recent notifications</h2>
+    <div class="list">
+      ${state.pushLog.length ? state.pushLog.slice(0, 8).map((n) => `
+        <div class="row">
+          <span class="grow"><span class="title">${esc(n.title)}</span>
+            <span class="meta">${n.delivered === n.total ? `Sent to ${n.total} device${n.total === 1 ? '' : 's'}` : `Only reached ${n.delivered} of ${n.total} devices`}</span></span>
+          <span class="time">${sentTime(n.sentAt)}</span>
+        </div>`).join('') : '<p class="empty">None sent yet.</p>'}
+    </div>
+    <p class="small-print" style="margin:8px 4px 0">When the server sent each one. If a notification reached your phone much later,
+    the delay was on the phone's side. Server running since ${sentTime(state.serverStarted)}.</p>
 
     ${state.passwordSet ? `
       <h2>Account</h2>

@@ -45,7 +45,9 @@ export async function notifyAll(notification) {
 
   await Promise.all(db.subscriptions.map(async (sub) => {
     try {
-      await webpush.sendNotification(sub, payload, { TTL: 60 * 60 });
+      // urgency 'high' tells Apple to deliver straight away. With the default
+      // ('normal') a locked iPhone may hold notifications back to save battery.
+      await webpush.sendNotification(sub, payload, { TTL: 60 * 60, urgency: 'high' });
       delivered++;
     } catch (err) {
       // 404/410 = that device turned notifications off or the app was deleted.
@@ -59,5 +61,8 @@ export async function notifyAll(notification) {
     save();
   }
   console.log(`[push] "${notification.title}" → ${delivered}/${total} device(s)`);
+  // Keep the last 20 for Settings → Recent notifications, to check for delays.
+  db.pushLog = [{ title: notification.title, sentAt: new Date().toISOString(), delivered, total }, ...(db.pushLog || [])].slice(0, 20);
+  save();
   return delivered;
 }

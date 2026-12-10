@@ -15,6 +15,7 @@ import { startScheduler, checkEmail, syncClassroom, notifyNewEmails, notifyNewWo
 import { applyClassroom, applyEmails } from './importer.js';
 
 const PORT = Number(process.env.PORT) || 3000;
+const SERVER_STARTED = new Date().toISOString(); // shown in Settings: a recent time means it restarted or woke up
 const PUBLIC = path.resolve('public');
 
 const app = express();
@@ -110,6 +111,8 @@ app.get('/api/state', (req, res) => {
     passwordSet: auth.passwordIsSet(),
     importer: { lastImport: db.sync.lastImport || null },
     inbox: db.inbox,
+    pushLog: db.pushLog,
+    serverStarted: SERVER_STARTED,
     holidays: db.holidays,
     colors: db.colors,
     palette: PALETTE,
