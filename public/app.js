@@ -275,7 +275,7 @@ function viewToday() {
   const dateText = now.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
 
   return `
-    ${pageHead(greeting(now), dateText)}
+    ${pageHead(greeting(now) + (state.settings.name ? `, ${esc(state.settings.name)}` : ''), dateText)}
     ${notificationNudge()}
     ${hero}
 
@@ -655,6 +655,15 @@ function viewSettings() {
 
   return `
     ${pageHead('Settings')}
+
+    <h2>You</h2>
+    <div class="list">
+      <label class="setting">
+        <span class="grow">Your name<br><span class="meta">For the greeting on Today</span></span>
+        <input type="text" data-setting="name" value="${esc(state.settings.name)}" placeholder="First name"
+          autocapitalize="words" autocomplete="given-name" style="max-width:45%">
+      </label>
+    </div>
 
     <h2>Notifications</h2>
     ${notificationsBlock()}

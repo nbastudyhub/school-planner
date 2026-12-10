@@ -294,6 +294,7 @@ app.put('/api/settings', route((req, res) => {
   }
   if (b.morningTime !== undefined) s.morningTime = time(b.morningTime);
   if (b.emailFromFilter !== undefined) s.emailFromFilter = text(b.emailFromFilter, 100);
+  if (b.name !== undefined) s.name = text(b.name, 40);
   if (b.badge !== undefined) {
     if (!['work', 'emails', 'both', 'off'].includes(b.badge)) throw new BadInput('Unknown badge option');
     s.badge = b.badge;
