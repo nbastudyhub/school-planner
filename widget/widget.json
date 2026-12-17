@@ -1,0 +1,21 @@
+{"skill": "94bc71aa.eb6e5512", "harness": "1.1", 
+  "name": "School Planner",
+  "prompt": "A widget for my School Planner app: days until the next school break (crossed off day by day), how much work is due today and this week, and how many unread school emails I have. Only counts and the public term dates, nothing personal.",
+  "look": {
+    "level": 3,
+    "style": "Days to cross off",
+    "idea": "How long until the break, and what's due",
+    "hero": "Days until the next school break, under its name",
+    "archetype": "number",
+    "palette": "the Planner's deep green, white ink, mint for days crossed off; deeper green in dark mode",
+    "type": "rounded, hero bold"
+  },
+  "hosts": ["schoolplanner.up.railway.app"],
+  "location": false,
+  "settings": [],
+  "connector": null,
+  "updates": [
+    {"kind": "poll", "origin": "inferred", "minutes": 30},
+    {"kind": "clock", "origin": "inferred", "every": 1440}
+  ]
+}
