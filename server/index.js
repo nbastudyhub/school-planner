@@ -90,6 +90,29 @@ app.use((req, res, next) => {
   next();
 });
 app.use('/icons', express.static(path.join(PUBLIC, 'icons')));
+// ---------- Numbers for the Home Screen widget (no login) ----------
+//
+// The widget can't log in, so this answers without a password. It shares only
+// counts and the next school break (already public on the school's website):
+// no work titles, email senders, lessons, rooms or names.
+app.get('/api/widget', (req, res) => {
+  const now = new Date();
+  const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const endOfToday = new Date(now);
+  endOfToday.setHours(23, 59, 59, 999);
+  const weekAhead = new Date(endOfToday.getTime() + 6 * 864e5);
+  const open = db.tasks.filter((t) => t.status !== 'done' && t.due);
+  const brk = db.holidays.find((h) => h.end >= todayKey);
+  res.set('Cache-Control', 'no-store').json({
+    today: todayKey,
+    dueToday: open.filter((t) => new Date(t.due) <= endOfToday).length, // includes overdue
+    overdue: open.filter((t) => new Date(t.due) < now).length,
+    dueWeek: open.filter((t) => new Date(t.due) <= weekAhead).length,
+    unread: db.inbox.length,
+    nextBreak: brk ? { name: brk.name, start: brk.start, end: brk.end } : null,
+  });
+});
+
 app.post('/login', auth.login);
 app.post('/logout', auth.logout);
 
