@@ -102,7 +102,8 @@ app.get('/api/widget', (req, res) => {
   endOfToday.setHours(23, 59, 59, 999);
   const weekAhead = new Date(endOfToday.getTime() + 6 * 864e5);
   const open = db.tasks.filter((t) => t.status !== 'done' && t.due);
-  const brk = db.holidays.find((h) => h.end >= todayKey);
+  const coming = db.holidays.filter((h) => h.end >= todayKey).slice(0, 5);
+  const brk = coming[0];
   res.set('Cache-Control', 'no-store').json({
     today: todayKey,
     dueToday: open.filter((t) => new Date(t.due) <= endOfToday).length, // includes overdue
@@ -110,6 +111,7 @@ app.get('/api/widget', (req, res) => {
     dueWeek: open.filter((t) => new Date(t.due) <= weekAhead).length,
     unread: db.inbox.length,
     nextBreak: brk ? { name: brk.name, start: brk.start, end: brk.end } : null,
+    breaks: coming.map((h) => ({ name: h.name, start: h.start, end: h.end })), // the next 5, for the largest widget
   });
 });
 
